@@ -3,6 +3,10 @@ import pyotp
 from typing import Tuple, Dict, Any, Optional, List
 from SmartApi import SmartConnect
 from smartapi_trader.utils.logger import logger
+from smartapi_trader.utils.smartapi_throttle import (
+    SMARTAPI_RATE_LIMITER,
+    is_smartapi_rate_limit_error,
+)
 
 class AngelAuthManager:
     """
@@ -129,11 +133,13 @@ class AngelAuthManager:
 
         try:
             logger.info("[AUTH] Fetching live RMS balance from Angel One...")
+            SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.rmsLimit()
             # If session expired, auto re-authenticate and retry once
             if res and not res.get("status") and "token" in str(res.get("message", "")).lower():
                 logger.warning("[AUTH] Session expired during RMS fetch. Auto-reauthenticating with Angel One...")
                 self.initialize_session()
+                SMARTAPI_RATE_LIMITER.wait_rest()
                 res = self.smart_api.rmsLimit()
 
             if res and res.get("status"):
@@ -162,10 +168,12 @@ class AngelAuthManager:
 
         for key, exch, symbol, token in index_queries:
             try:
+                SMARTAPI_RATE_LIMITER.wait_rest()
                 res = self.smart_api.ltpData(exchange=exch, tradingsymbol=symbol, symboltoken=token)
                 if res and not res.get("status") and "token" in str(res.get("message", "")).lower():
                     logger.warning(f"[AUTH] Token expired while fetching {key} LTP. Auto-renewing session...")
                     self.initialize_session()
+                    SMARTAPI_RATE_LIMITER.wait_rest()
                     res = self.smart_api.ltpData(exchange=exch, tradingsymbol=symbol, symboltoken=token)
 
                 if res and res.get("status") and "data" in res:
@@ -179,7 +187,11 @@ class AngelAuthManager:
                         "vwap": float(d.get("close", 0.0)),
                     }
                     logger.info(f"[AUTH] Live LTP from Angel One: {key} = ₹{d.get('ltp')}")
+                elif res and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                    SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             except Exception as e:
+                if is_smartapi_rate_limit_error(e):
+                    SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
                 logger.error(f"[AUTH] Error fetching LTP for {key}: {e}")
         return results
 
@@ -188,13 +200,19 @@ class AngelAuthManager:
         if not self.smart_api:
             return None
         try:
+            SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.ltpData(exchange=exchange, tradingsymbol=symbol, symboltoken=str(token))
             if res and not res.get("status") and "token" in str(res.get("message", "")).lower():
                 self.initialize_session()
+                SMARTAPI_RATE_LIMITER.wait_rest()
                 res = self.smart_api.ltpData(exchange=exchange, tradingsymbol=symbol, symboltoken=str(token))
             if res and res.get("status") and "data" in res:
                 return float(res["data"].get("ltp", 0.0))
+            if res and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
         except Exception as e:
+            if is_smartapi_rate_limit_error(e):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             logger.error(f"[AUTH] Error fetching live LTP for {symbol} ({token}): {e}")
         return None
 
@@ -203,10 +221,12 @@ class AngelAuthManager:
         if not self.smart_api:
             return {"valid": True, "oi": 100000, "volume": 100000, "spread_pct": 0.5, "ltp": 0.0}
         try:
+            SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={exchange: [str(token)]})
             if res and not res.get("status") and "token" in str(res.get("message", "")).lower():
                 logger.warning("[AUTH] Token expired while fetching market data. Auto-renewing session...")
                 self.initialize_session()
+                SMARTAPI_RATE_LIMITER.wait_rest()
                 res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={exchange: [str(token)]})
 
             if res and res.get("status") and res.get("data", {}).get("fetched"):
@@ -233,6 +253,9 @@ class AngelAuthManager:
                     "ltp": ltp
                 }
 
+            if res and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+
             # Fallback to ltpData directly if FULL mode didn't return data
             if tradingsymbol:
                 ltp_val = self.get_token_ltp(exchange, tradingsymbol, str(token))
@@ -247,6 +270,8 @@ class AngelAuthManager:
                         "ltp": ltp_val
                     }
         except Exception as e:
+            if is_smartapi_rate_limit_error(e):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             logger.error(f"[AUTH] Error querying liquidity metrics for {token}: {e}")
         return {"valid": True, "oi": 100000, "volume": 100000, "spread_pct": 0.5, "ltp": 0.0}
 
@@ -255,9 +280,11 @@ class AngelAuthManager:
         if not self.smart_api or self.is_simulated:
             return {"valid": False, "vix": 15.0, "change_pct": 0.0, "is_expanding": True}
         try:
+            SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={"NSE": ["99926017"]})
             if res and not res.get("status") and "token" in str(res.get("message", "")).lower():
                 self.initialize_session()
+                SMARTAPI_RATE_LIMITER.wait_rest()
                 res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={"NSE": ["99926017"]})
 
             if res and res.get("status") and res.get("data", {}).get("fetched"):
@@ -280,7 +307,11 @@ class AngelAuthManager:
                     "close": close,
                     "is_expanding": is_expanding
                 }
+            if res and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
         except Exception as e:
+            if is_smartapi_rate_limit_error(e):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             logger.debug(f"[AUTH] Error fetching India VIX: {e}")
         return {"valid": False, "vix": 15.0, "change_pct": 0.0, "is_expanding": True}
 
@@ -289,9 +320,11 @@ class AngelAuthManager:
         if not self.smart_api or not tokens or self.is_simulated:
             return {"valid": False, "total_ce_oi": 0, "total_pe_oi": 0, "pcr_oi": 1.0, "pcr_vol": 1.0}
         try:
+            SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={exchange: [str(t) for t in tokens]})
             if res and not res.get("status") and "token" in str(res.get("message", "")).lower():
                 self.initialize_session()
+                SMARTAPI_RATE_LIMITER.wait_rest()
                 res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={exchange: [str(t) for t in tokens]})
 
             if res and res.get("status") and res.get("data", {}).get("fetched"):
@@ -340,7 +373,11 @@ class AngelAuthManager:
                     "pe_sell_depth": total_pe_sell_qty,
                     "count": len(fetched)
                 }
+            if res and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
         except Exception as e:
+            if is_smartapi_rate_limit_error(e):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             logger.debug(f"[AUTH] Error querying option chain OI metrics: {e}")
         return {"valid": False, "total_ce_oi": 0, "total_pe_oi": 0, "pcr_oi": 1.0, "pcr_vol": 1.0}
 

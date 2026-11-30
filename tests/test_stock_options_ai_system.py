@@ -1087,6 +1087,75 @@ class TestStockOptionsAISystem(unittest.IsolatedAsyncioTestCase):
         # First call attempts primary + DB lookup (at most 2 if alt token differed), subsequent calls make 0 calls
         self.assertLessEqual(mock_api.ltpData.call_count, 2)
 
+    # 32. Unified SmartAPI Throttle, 4s-6s Candle Backoff, and AB4046 Cache in Technical Summary
+    def test_32_unified_throttle_candle_backoff_and_summary_ab4046(self):
+        """Verifies shared SmartAPI limiter spacing across Auth+MarketData, 5s candle backoff, and summary AB4046 cache."""
+        from smartapi_trader.utils.smartapi_throttle import SMARTAPI_RATE_LIMITER
+        from smartapi_trader.utils.auth import AngelAuthManager
+
+        # 1. Verify unified limiter coordinates AuthManager and StockMarketDataService
+        SMARTAPI_RATE_LIMITER._last_rest_ts = 0.0
+        SMARTAPI_RATE_LIMITER._last_candle_ts = 0.0
+        SMARTAPI_RATE_LIMITER._rest_cooldown_until = 0.0
+        SMARTAPI_RATE_LIMITER._candle_cooldown_until = 0.0
+
+        mock_api = MagicMock()
+        mock_api.ltpData.return_value = {"status": True, "data": {"ltp": 2500.0}}
+        auth = AngelAuthManager("k", "c", "p", "JBSWY3DPEHPK3PXP")
+        auth.smart_api = mock_api
+
+        sleeps = []
+        fake_now = [1000.0]
+
+        def fake_time():
+            return fake_now[0]
+
+        def fake_sleep(dt):
+            sleeps.append(round(dt, 3))
+            fake_now[0] += dt
+
+        with patch("smartapi_trader.utils.smartapi_throttle.time.time", side_effect=fake_time), \
+             patch("smartapi_trader.utils.smartapi_throttle.time.sleep", side_effect=fake_sleep):
+            # AuthManager REST call updates shared _last_rest_ts
+            auth.get_token_ltp("NSE", "RELIANCE-EQ", "2885")
+            rest_ts_before = SMARTAPI_RATE_LIMITER._last_rest_ts
+            # Subsequent StockMarketDataService candle call must wait >= candle_rest_gap after AuthManager REST
+            svc = StockMarketDataService(self.universe_mgr, smart_api=mock_api)
+            svc._throttle_candles()
+            self.assertGreaterEqual(SMARTAPI_RATE_LIMITER._last_candle_ts - rest_ts_before, 0.54)
+
+            # Second candle call must wait >= 1.5s after first candle call
+            first_c_ts = SMARTAPI_RATE_LIMITER._last_candle_ts
+            svc._throttle_candles()
+            self.assertGreaterEqual(SMARTAPI_RATE_LIMITER._last_candle_ts - first_c_ts, 1.5)
+
+            # AB1021 / Too many requests on attempt 0 triggers 5.0s backoff before attempt 1
+            mock_api.getCandleData.side_effect = [
+                {"status": False, "errorcode": "AB1021", "message": "Too many requests"},
+                {"status": True, "data": []},
+            ]
+            sleeps.clear()
+            svc._fetch_intraday_candles("TCS", "11536")
+            self.assertEqual(mock_api.getCandleData.call_count, 2)
+            self.assertTrue(any(s >= 4.0 for s in sleeps), f"Expected 4s-6s backoff sleep, got {sleeps}")
+
+        # 2. Verify get_stock_technical_summary caches AB4046 in _invalid_spot_tokens (no repeated hourly burn)
+        mock_summary_api = MagicMock()
+        mock_summary_api.ltpData.return_value = {
+            "status": False,
+            "errorcode": "AB4046",
+            "message": "Symbol token not found in scrip master cache",
+        }
+        mock_summary_api.getCandleData.return_value = {"status": False}
+        mock_summary_api.getMarketData.return_value = {"status": False}
+        svc2 = StockMarketDataService(self.universe_mgr, smart_api=mock_summary_api)
+        svc2.get_stock_technical_summary("ITC", include_candles=False)
+        calls_after_first = mock_summary_api.ltpData.call_count
+        svc2.get_stock_technical_summary("ITC", include_candles=False)
+        svc2.get_stock_technical_summary("ITC", include_candles=False)
+        self.assertLessEqual(calls_after_first, 2)
+        self.assertEqual(mock_summary_api.ltpData.call_count, calls_after_first)
+
 
 if __name__ == "__main__":
     unittest.main()

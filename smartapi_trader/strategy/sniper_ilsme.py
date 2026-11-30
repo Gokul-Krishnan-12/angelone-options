@@ -195,16 +195,16 @@ class SniperILSMEStrategy(BaseStrategy):
         today_str = datetime.now().strftime("%Y-%m-%d")
 
         # 1. Try SmartAPI getCandleData for today's 09:15 15m bar
-        import time as _pytime
+        from smartapi_trader.utils.smartapi_throttle import SMARTAPI_RATE_LIMITER, is_smartapi_rate_limit_error
         smart_api = getattr(self.auth_mgr, "smart_api", None)
         if self.auth_mgr and not self.auth_mgr.is_simulated and smart_api:
             sym_info = self.symbols_cfg.get(underlying, {})
             tok = sym_info.get("spot_token")
             exch = sym_info.get("exchange", "NSE")
             if tok:
-                for attempt in range(3):
+                for attempt in range(2):
                     try:
-                        _pytime.sleep(0.4 * (attempt + 1))  # Prevent Angel One SmartAPI 3 req/sec rate limit
+                        SMARTAPI_RATE_LIMITER.wait_candle()
                         res = smart_api.getCandleData({
                             "exchange": exch,
                             "symboltoken": str(tok),
@@ -221,8 +221,12 @@ class SniperILSMEStrategy(BaseStrategy):
                                 or_low = float(or_bar[3])
                                 logger.info(f"[STRATEGY] 🔄 Successfully backfilled {underlying} 09:15-09:30 Opening Range: High ₹{or_high:.2f}, Low ₹{or_low:.2f}")
                                 return or_high, or_low, True
+                        elif isinstance(res, dict) and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                            SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
                     except Exception as e:
-                        if attempt == 2:
+                        if is_smartapi_rate_limit_error(e):
+                            SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
+                        if attempt == 1:
                             logger.warning(f"[STRATEGY] Could not fetch live 15m candle for {underlying} OR backfill: {e}")
 
         # 2. Try local historical 15m store if present
@@ -285,16 +289,16 @@ class SniperILSMEStrategy(BaseStrategy):
         # 2. Try Angel One SmartAPI live historical fetch if authenticated
         smart_api = getattr(self.auth_mgr, "smart_api", None)
         if self.auth_mgr and not self.auth_mgr.is_simulated and smart_api:
-            import time as _pytime
+            from smartapi_trader.utils.smartapi_throttle import SMARTAPI_RATE_LIMITER, is_smartapi_rate_limit_error
             sym_info = self.symbols_cfg.get(underlying, {})
             tok = sym_info.get("spot_token")
             exch = sym_info.get("exchange", "NSE")
             if tok:
                 from_d = (datetime.now() - timedelta(days=5)).strftime("%Y-%m-%d")
                 to_d = datetime.now().strftime("%Y-%m-%d")
-                for attempt in range(3):
+                for attempt in range(2):
                     try:
-                        _pytime.sleep(0.5 * (attempt + 1))  # Prevent Angel One SmartAPI 3 req/sec rate limit violation
+                        SMARTAPI_RATE_LIMITER.wait_candle()
                         res = smart_api.getCandleData({
                             "exchange": exch,
                             "symboltoken": str(tok),
@@ -309,8 +313,12 @@ class SniperILSMEStrategy(BaseStrategy):
                             pdh, pdl, close = float(last_day[2]), float(last_day[3]), float(last_day[4])
                             logger.info(f"[STRATEGY] Loaded live broker PDH/PDL for {underlying} (Date: {last_day[0][:10]}) -> PDH: {pdh:.2f}, PDL: {pdl:.2f}, Prev Close: {close:.2f}")
                             return pdh, pdl, close
+                        if isinstance(res, dict) and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
+                            SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
                     except Exception as api_err:
-                        if attempt == 2:
+                        if is_smartapi_rate_limit_error(api_err):
+                            SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
+                        if attempt == 1:
                             logger.warning(f"[STRATEGY] SmartAPI daily candle fetch for {underlying} failed: {api_err}")
 
         # 3. Fallback to reasonable index defaults

@@ -11,6 +11,10 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from smartapi_trader.stock_options.universe import StockUniverseManager, NSE_FO_STOCKS, HIGH_BETA_SYMBOLS, is_high_beta_stock
 from smartapi_trader.utils.logger import logger
+from smartapi_trader.utils.smartapi_throttle import (
+    SMARTAPI_RATE_LIMITER,
+    is_smartapi_rate_limit_error,
+)
 
 
 class StockMarketDataService:
@@ -34,13 +38,11 @@ class StockMarketDataService:
         self._last_rest_ts: float = 0.0
         self._last_candle_ts: float = 0.0
 
-    def _throttle_candles(self, min_gap: float = 1.15):
-        """Enforces <= ~0.85 req/sec spacing for SmartAPI historical getCandleData."""
-        now = time.time()
-        elapsed = now - self._last_candle_ts
-        if elapsed < min_gap:
-            time.sleep(min_gap - elapsed)
+    def _throttle_candles(self, min_gap: float = 1.65):
+        """Enforces unified >= 1.5s spacing (and cooldowns) for SmartAPI historical getCandleData."""
+        SMARTAPI_RATE_LIMITER.wait_candle(min_gap=min_gap)
         self._last_candle_ts = time.time()
+        self._last_rest_ts = self._last_candle_ts
 
     def _resolve_nse_token(self, symbol: str) -> str:
         """Resolves NSE equity token, checking instruments DB fallback if a static token failed."""
@@ -67,11 +69,8 @@ class StockMarketDataService:
         return tok
 
     def _throttle_rest(self, min_gap: float = 0.36):
-        """Enforces <= ~2.7 req/sec spacing for SmartAPI REST endpoints."""
-        now = time.time()
-        elapsed = now - self._last_rest_ts
-        if elapsed < min_gap:
-            time.sleep(min_gap - elapsed)
+        """Enforces unified global SmartAPI REST spacing across all callers."""
+        SMARTAPI_RATE_LIMITER.wait_rest(min_gap=min_gap)
         self._last_rest_ts = time.time()
 
     def _batch_fetch_spot_quotes(self, symbols: List[str], ttl_seconds: float = 20.0) -> None:
@@ -92,7 +91,10 @@ class StockMarketDataService:
             cached = self._spot_quote_cache.get(s)
             if cached and (now - cached.get("ts", 0.0)) < ttl_seconds:
                 continue
-            tok = str(NSE_FO_STOCKS.get(s, {}).get("token_nse") or "").strip()
+            inv_ts = self._invalid_spot_tokens.get(s)
+            if inv_ts and (now - inv_ts) < 3600.0 and s not in self._resolved_nse_tokens:
+                continue
+            tok = self._resolve_nse_token(s)
             if tok and tok.isdigit():
                 tok_to_sym[tok] = s
                 pending_tokens.append(tok)
@@ -130,12 +132,19 @@ class StockMarketDataService:
                         self._spot_quote_cache[sym] = quote
                         if tok:
                             self._ltp_cache[f"NSE_{tok}"] = (ltp, fetch_ts)
+                elif res and isinstance(res, dict) and not res.get("status"):
+                    msg = str(res.get("message") or "")
+                    if is_smartapi_rate_limit_error(msg):
+                        SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+                        self._notify_rate_limit_if_detected(msg, "NSE batch quotes")
             except Exception as e:
+                if is_smartapi_rate_limit_error(e):
+                    SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
                 self._notify_rate_limit_if_detected(str(e), "NSE batch quotes")
                 logger.debug(f"[MARKET_DATA] Batch quote fetch failed: {e}")
 
     def _fetch_intraday_candles(self, symbol: str, token: str, ttl_seconds: float = 120.0) -> List[List[Any]]:
-        """Fetches recent 5-minute OHLCV candles from SmartAPI with rate-limit spacing and 1 retry."""
+        """Fetches recent 5-minute OHLCV candles from SmartAPI with unified spacing and 4s-6s rate-limit backoff."""
         now = time.time()
         cached = self._candle_cache.get(symbol)
         if cached and (now - cached[1]) < ttl_seconds:
@@ -157,22 +166,28 @@ class StockMarketDataService:
 
         for attempt in range(2):
             try:
-                self._throttle_candles(1.15 if attempt == 0 else 1.6)
+                self._throttle_candles(1.65)
                 res = smart_conn.getCandleData(payload)
                 if res and isinstance(res, dict) and res.get("status") and res.get("data"):
                     bars = res["data"]
                     self._candle_cache[symbol] = (bars, time.time())
                     return bars
                 elif res and isinstance(res, dict) and not res.get("status"):
-                    msg = str(res.get("message") or "")
-                    if attempt == 0 and any(w in msg.lower() for w in ("exceeding access rate", "429", "rate limit")):
-                        continue
+                    msg = f"{res.get('message') or ''} ({res.get('errorcode') or ''})".strip()
+                    if is_smartapi_rate_limit_error(msg):
+                        SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
+                        if attempt == 0:
+                            logger.debug(f"[MARKET_DATA] Candle rate limit on {symbol} ({msg}); backing off 5.0s before retry.")
+                            continue
                     self._notify_rate_limit_if_detected(msg, f"NSE candles ({symbol})")
                     break
             except Exception as e:
                 err_str = str(e)
-                if attempt == 0 and any(w in err_str.lower() for w in ("exceeding access rate", "429", "rate limit")):
-                    continue
+                if is_smartapi_rate_limit_error(err_str):
+                    SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
+                    if attempt == 0:
+                        logger.debug(f"[MARKET_DATA] Candle rate limit exception on {symbol}; backing off 5.0s before retry.")
+                        continue
                 self._notify_rate_limit_if_detected(err_str, f"NSE candles ({symbol})")
                 logger.debug(f"[MARKET_DATA] Candle fetch failed for {symbol}: {e}")
                 break
@@ -282,7 +297,7 @@ class StockMarketDataService:
 
         meta = NSE_FO_STOCKS[symbol]
         base_p = float(meta.get("base_price", 1000.0))
-        token_nse = str(meta.get("token_nse") or "").strip()
+        token_nse = self._resolve_nse_token(symbol)
 
         live_spot = None
         real_high = None
@@ -302,8 +317,16 @@ class StockMarketDataService:
             real_close = cached_q.get("close") or None
             day_volume = int(cached_q.get("volume") or 0)
 
+        if not live_spot and token_nse:
+            cached_ltp = self._ltp_cache.get(f"NSE_{token_nse}")
+            if cached_ltp and (now - cached_ltp[1]) < 25.0 and cached_ltp[0] > 0:
+                live_spot = cached_ltp[0]
+
+        inv_ts = self._invalid_spot_tokens.get(symbol)
+        is_invalid_cached = bool(inv_ts and (now - inv_ts) < 3600.0)
+
         smart_conn = self._get_active_smart_api()
-        if smart_conn and not live_spot and token_nse:
+        if smart_conn and not live_spot and token_nse and not is_invalid_cached:
             try:
                 self._throttle_rest(0.36)
                 res = smart_conn.ltpData(exchange="NSE", tradingsymbol=f"{symbol}-EQ", symboltoken=token_nse)
@@ -323,7 +346,39 @@ class StockMarketDataService:
                             "ltp": live_spot, "open": o, "high": h, "low": l, "close": c, "volume": 0, "ts": time.time()
                         }
                         self._ltp_cache[f"NSE_{token_nse}"] = (live_spot, time.time())
+                elif res and isinstance(res, dict) and not res.get("status"):
+                    err_msg = str(res.get("message") or "")
+                    err_code = str(res.get("errorcode") or "")
+                    if err_code == "AB4046" or "not found in scrip master" in err_msg.lower():
+                        self._invalid_spot_tokens[symbol] = now
+                        alt_tok = self._resolve_nse_token(symbol)
+                        if alt_tok and alt_tok != token_nse:
+                            token_nse = alt_tok
+                            self._throttle_rest(0.36)
+                            res2 = smart_conn.ltpData(exchange="NSE", tradingsymbol=f"{symbol}-EQ", symboltoken=alt_tok)
+                            if res2 and isinstance(res2, dict) and res2.get("status") and res2.get("data"):
+                                d2 = res2["data"]
+                                live_spot = float(d2.get("ltp", 0.0))
+                                h = float(d2.get("high", 0.0))
+                                l = float(d2.get("low", 0.0))
+                                o = float(d2.get("open", 0.0))
+                                c = float(d2.get("close", 0.0))
+                                if h > 0: real_high = h
+                                if l > 0: real_low = l
+                                if o > 0: real_open = o
+                                if c > 0: real_close = c
+                                if live_spot and live_spot > 0:
+                                    self._spot_quote_cache[symbol] = {
+                                        "ltp": live_spot, "open": o, "high": h, "low": l, "close": c, "volume": 0, "ts": time.time()
+                                    }
+                                    self._ltp_cache[f"NSE_{alt_tok}"] = (live_spot, time.time())
+                    elif is_smartapi_rate_limit_error(err_msg):
+                        SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+                        self._notify_rate_limit_if_detected(err_msg, f"NSE quote ({symbol})")
             except Exception as e:
+                if is_smartapi_rate_limit_error(e):
+                    SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+                self._notify_rate_limit_if_detected(str(e), f"NSE quote ({symbol})")
                 logger.debug(f"[MARKET_DATA] Live quote fetch for {symbol} failed: {e}")
 
         is_live_quote = bool(live_spot and live_spot > 0)
@@ -778,7 +833,7 @@ class StockMarketDataService:
     def _notify_rate_limit_if_detected(self, err_msg: Any, endpoint: str):
         """Dispatches throttled Telegram alert when Angel One HTTP 429 rate limit is encountered."""
         err_str = str(err_msg or "")
-        if any(w in err_str.lower() for w in ("exceeding access rate", "429", "rate limit")):
+        if is_smartapi_rate_limit_error(err_str):
             try:
                 from smartapi_trader.web.app import ctx
                 notifier = getattr(ctx.orchestrator, "notifier", None)
@@ -957,13 +1012,21 @@ class StockMarketDataService:
         smart_conn = self._get_active_smart_api()
         if smart_conn and tok_str and tok_str.isdigit():
             try:
+                self._throttle_rest(0.36)
                 res = smart_conn.ltpData(exchange="NFO", tradingsymbol=symbol, symboltoken=tok_str)
                 if res and isinstance(res, dict) and res.get("status") and res.get("data"):
                     live_ltp = float(res["data"].get("ltp") or 0.0)
                     if live_ltp > 0:
                         self._ltp_cache[cache_key] = (live_ltp, now)
                         return round(live_ltp, 2)
+                elif res and isinstance(res, dict) and not res.get("status"):
+                    msg = str(res.get("message") or "")
+                    if is_smartapi_rate_limit_error(msg):
+                        SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+                    self._notify_rate_limit_if_detected(msg, f"NFO option ({symbol})")
             except Exception as e:
+                if is_smartapi_rate_limit_error(e):
+                    SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
                 self._notify_rate_limit_if_detected(str(e), f"NFO option ({symbol})")
                 logger.debug(f"[MARKET_DATA] Broker ltpData query for {symbol} ({tok_str}) failed: {e}")
 
