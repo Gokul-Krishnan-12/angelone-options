@@ -553,8 +553,9 @@ class RiskManager:
                         structural_confirmed = (spot <= swing_level)
 
             reached_be_profit = profit_points >= (unit_risk * self.be_trigger_r)
-            min_structural_profit = unit_risk * max(0.65, self.be_trigger_r * 0.8)
-            if (reached_be_profit or (is_structural_mode and structural_confirmed and profit_points >= min_structural_profit)) and not pos.be_moved:
+            min_structural_profit = unit_risk * max(1.0, self.be_trigger_r * 0.90)
+            be_matured = (elapsed_mins >= 3.0) or (profit_points >= (unit_risk * 1.5))
+            if be_matured and (reached_be_profit or (is_structural_mode and structural_confirmed and profit_points >= min_structural_profit)) and not pos.be_moved:
                 cost_covered_be = self._round_to_tick(max(pos.entry_price + 1.0, pos.entry_price * 1.006))
                 if ltp > cost_covered_be + 0.10:
                     be_sl = cost_covered_be

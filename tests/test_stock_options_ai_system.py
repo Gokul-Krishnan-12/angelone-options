@@ -1156,6 +1156,186 @@ class TestStockOptionsAISystem(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(calls_after_first, 2)
         self.assertEqual(mock_summary_api.ltpData.call_count, calls_after_first)
 
+    # 33. Institutional Footprint Patterns, Futures ΔOI Quadrant & Multi-Strike OI Wall Detection
+    def test_33_institutional_footprint_compression_sweep_and_oi_wall(self):
+        """Verifies compression breakout, liquidity sweep reclaim, Futures ΔOI quadrant, and CE/PE OI wall detection."""
+        today_str = datetime.now().strftime("%Y-%m-%d")
+
+        # Pattern A: Tight VWAP compression followed by 2x volume breakout with strong close
+        comp_bars = []
+        for i in range(18):
+            comp_bars.append([f"{today_str} 10:{i:02d}", 1000.0, 1003.0, 998.0, 1001.0, 10000])
+        for i in range(5):
+            comp_bars.append([f"{today_str} 11:{i:02d}", 1001.0, 1002.2, 1000.5, 1001.5, 8000])
+        comp_bars.append([f"{today_str} 11:10", 1001.5, 1009.5, 1001.2, 1009.0, 26000])
+        m_comp = StockMarketDataService._compute_real_candle_indicators(comp_bars, fallback_spot=1009.0)
+        self.assertEqual(m_comp["footprint_pattern"], "COMPRESSION_BREAKOUT")
+        self.assertGreater(m_comp["footprint_score"], 15.0)
+
+        # Pattern B: Liquidity Sweep + Bullish Reclaim
+        sweep_bars = []
+        for i in range(20):
+            sweep_bars.append([f"{today_str} 09:{15 + (i % 45):02d}", 1005.0, 1008.0, 1002.0, 1005.5, 10000])
+        sweep_bars.append([f"{today_str} 11:20", 1003.0, 1007.0, 996.0, 1006.2, 22000])
+        m_sweep = StockMarketDataService._compute_real_candle_indicators(sweep_bars, fallback_spot=1006.2)
+        self.assertEqual(m_sweep["footprint_pattern"], "LIQUIDITY_SWEEP_RECLAIM")
+        self.assertEqual(m_sweep["footprint_bias"], "BULLISH")
+
+        # Verify Futures LONG_BUILDUP + CE OI Wall Conflict detection across two scans
+        mock_api = MagicMock()
+        mock_api.ltpData.return_value = {
+            "status": True,
+            "data": {"ltp": 1009.0, "open": 1000.0, "high": 1010.0, "low": 999.0, "close": 1000.0}
+        }
+        mock_api.getCandleData.return_value = {"status": True, "data": comp_bars}
+
+        svc = StockMarketDataService(self.universe_mgr, smart_api=mock_api)
+        with patch.object(
+            self.universe_mgr,
+            "resolve_near_month_future",
+            return_value={"symboltoken": "90001", "tradingsymbol": "RELIANCEFUT", "expiry": "29DEC2026", "lotsize": 500, "exchange": "NFO"},
+        ), patch.object(
+            self.universe_mgr,
+            "resolve_stock_option_contract",
+            side_effect=lambda symbol, spot_price, option_type, strike_offset=0, **kw: {
+                "symboltoken": f"{91000 + (0 if option_type == 'CE' else 10) + abs(strike_offset)}",
+                "tradingsymbol": f"{symbol}_{strike_offset}_{option_type}",
+                "strike": round(spot_price / 10.0) * 10.0 + (strike_offset * 10.0),
+                "expiry": "29DEC2026",
+                "lotsize": 500,
+                "exchange": "NFO",
+            },
+        ):
+            def scan_quotes_1(mode, exchangeTokens):
+                return {"status": True, "data": {"fetched": [
+                    {"symbolToken": "90001", "ltp": 1010.0, "open": 1000.0, "close": 1000.0, "opnInterest": 100000, "tradeVolume": 50000},
+                    {"symbolToken": "91000", "ltp": 42.0, "opnInterest": 200000, "tradeVolume": 10000},
+                    {"symbolToken": "91001", "ltp": 25.0, "opnInterest": 100000, "tradeVolume": 8000},
+                    {"symbolToken": "91010", "ltp": 38.0, "opnInterest": 100000, "tradeVolume": 10000},
+                    {"symbolToken": "91011", "ltp": 22.0, "opnInterest": 100000, "tradeVolume": 8000},
+                ]}}
+
+            def scan_quotes_2(mode, exchangeTokens):
+                return {"status": True, "data": {"fetched": [
+                    {"symbolToken": "90001", "ltp": 1012.0, "open": 1000.0, "close": 1000.0, "opnInterest": 115000, "tradeVolume": 80000},
+                    {"symbolToken": "91000", "ltp": 43.0, "opnInterest": 260000, "tradeVolume": 15000},
+                    {"symbolToken": "91001", "ltp": 26.0, "opnInterest": 140000, "tradeVolume": 12000},
+                    {"symbolToken": "91010", "ltp": 36.0, "opnInterest": 100000, "tradeVolume": 11000},
+                    {"symbolToken": "91011", "ltp": 21.0, "opnInterest": 100000, "tradeVolume": 9000},
+                ]}}
+
+            call_num = [0]
+            def fake_market_data(mode, exchangeTokens):
+                if "NSE" in exchangeTokens:
+                    return {"status": True, "data": {"fetched": []}}
+                call_num[0] += 1
+                return scan_quotes_1(mode, exchangeTokens) if call_num[0] == 1 else scan_quotes_2(mode, exchangeTokens)
+
+            mock_api.getMarketData.side_effect = fake_market_data
+            svc.get_stock_technical_summary("RELIANCE")
+            svc._candle_cache.clear()
+            svc._spot_quote_cache.clear()
+            s2 = svc.get_stock_technical_summary("RELIANCE")
+            self.assertEqual(s2["futures_quadrant"], "LONG_BUILDUP")
+            self.assertGreater(s2["futures_oi_delta_pct"], 10.0)
+            self.assertTrue(s2["oi_wall_conflict"], f"Heavy CE OI expansion vs flat PE OI should trigger wall conflict: {s2}")
+
+    # 34. Validator Low-Premium & Institutional OI-Wall Guards
+    def test_34_validator_low_premium_and_oi_wall_rejection(self):
+        """Verifies validator blocks sub-₹18 lottery strikes and OI-wall conflicts."""
+        val = StockOptionsValidator(self.universe_mgr)
+        base_cand = {
+            "symbol": "INFY",
+            "bias": "BULLISH",
+            "confidence_score": 0.90,
+            "min_option_premium": 18.0,
+            "technical": {"reference_price": 1850.0, "entry_trigger": 1850.0},
+            "primary_contract": {"strike_price": 1860.0, "option_type": "CE", "indicative_premium": 12.0},
+            "trade_management": {"stop_loss": 10.0, "target_1": 16.0},
+        }
+        ok1, reason1, _ = val.validate_candidate_for_execution(
+            candidate=base_cand, current_spot=1852.0, current_option_ltp=12.0,
+            bid_price=11.9, ask_price=12.1, is_paper=True,
+        )
+        self.assertFalse(ok1)
+        self.assertIn("Low-Premium", reason1)
+
+        wall_cand = dict(base_cand)
+        wall_cand["primary_contract"] = {"strike_price": 1860.0, "option_type": "CE", "indicative_premium": 40.0}
+        wall_cand["trade_management"] = {"stop_loss": 35.0, "target_1": 50.0}
+        wall_cand["institutional_footprint"] = {"oi_wall_conflict": True}
+        ok2, reason2, _ = val.validate_candidate_for_execution(
+            candidate=wall_cand, current_spot=1852.0, current_option_ltp=40.0,
+            bid_price=39.8, ask_price=40.2, is_paper=True,
+        )
+        self.assertFalse(ok2)
+        self.assertIn("OI Wall Conflict", reason2)
+
+    # 35. Sniper Futures Volume/Delta Flow & Breakeven 3m Maturation Guard
+    async def test_35_sniper_futures_volume_delta_and_be_maturation(self):
+        """Verifies Futures volume/delta filter on Index strategy and 3m maturation guard on RiskManager BE."""
+        from smartapi_trader.core.events import BarEvent, PositionEvent, TickEvent
+        from smartapi_trader.strategy.sniper_ilsme import SniperILSMEStrategy
+        from smartapi_trader.risk.risk_manager import RiskManager
+        from smartapi_trader.data.instrument_loader import InstrumentLoader
+        from smartapi_trader.core.state_manager import StateManager
+
+        sm = StateManager(self.event_bus)
+        strat = SniperILSMEStrategy(
+            event_bus=self.event_bus,
+            state_manager=sm,
+            instrument_loader=InstrumentLoader("data/instruments.db"),
+            config={"strategy": {"futures_volume_multiplier": 1.25}, "risk": {}},
+            symbols_config={"indices": {"NIFTY": {"spot_token": "99926000", "exchange": "NSE", "is_active": True}}},
+        )
+        strat.register_index_future_token("NIFTY", "58875")
+
+        # Low-volume opposing Futures bars -> must block BULLISH CE
+        for i in range(6):
+            vol = 5000 if i < 5 else 2000  # weak 0.4x volume + negative close
+            await strat.on_bar(BarEvent(
+                symbol="NIFTYFUT", token="58875", exchange="NFO", timeframe="3m",
+                open=25010.0, high=25012.0, low=24990.0, close=24992.0, volume=vol, vwap=25000.0, is_closed=True,
+                bar_start_time="2026-11-30T10:00:00",
+            ))
+        ok_low, msg_low = strat._check_futures_institutional_flow("NIFTY", "BULLISH")
+        self.assertFalse(ok_low, msg_low)
+
+        # Strong volume & positive Futures delta -> must approve BULLISH CE
+        await strat.on_bar(BarEvent(
+            symbol="NIFTYFUT", token="58875", exchange="NFO", timeframe="3m",
+            open=25000.0, high=25040.0, low=24998.0, close=25038.0, volume=18000, vwap=25010.0, is_closed=True,
+            bar_start_time="2026-11-30T10:03:00",
+        ))
+        ok_high, msg_high = strat._check_futures_institutional_flow("NIFTY", "BULLISH")
+        self.assertTrue(ok_high, msg_high)
+
+        # RiskManager BE must NOT fire < 3m on modest +1.25R spike, and SHOULD fire >= 3m
+        rm = RiskManager(
+            event_bus=self.event_bus,
+            state_manager=sm,
+            config={"risk": {"breakeven_trigger_r": 1.2, "partial_exit_r": 2.5}, "execution": {}},
+        )
+        pos = PositionEvent(
+            symbol="NIFTY_FUT_TEST_CE", token="77777", underlying="NIFTY",
+            option_type="CE", strike_price=25000.0, quantity=65, lot_size=65, lots=1,
+            entry_price=100.0, current_ltp=100.0, stop_loss=88.0, target_1=130.0,
+            is_open=True, is_paper=True,
+        )
+        pos.initial_stop_loss = 88.0
+        pos.initial_unit_risk = 12.0
+        pos.created_at_ts = datetime.now().timestamp() - 30.0  # 30 seconds old
+        sm.positions[pos.symbol] = pos
+
+        from datetime import time as dt_time
+        with patch("smartapi_trader.risk.risk_manager.ist_time", return_value=dt_time(11, 0)):
+            await rm._on_tick(TickEvent(symbol=pos.symbol, token="77777", exchange="NFO", ltp=115.0))  # +1.25R at 30s
+            self.assertFalse(pos.be_moved, "BE should not trigger within 30s on noisy +1.25R spike")
+
+            pos.created_at_ts = datetime.now().timestamp() - 200.0  # > 3 minutes old
+            await rm._on_tick(TickEvent(symbol=pos.symbol, token="77777", exchange="NFO", ltp=115.0))
+            self.assertTrue(pos.be_moved, "BE should engage after 3m maturation at >= +1.2R")
+
 
 if __name__ == "__main__":
     unittest.main()

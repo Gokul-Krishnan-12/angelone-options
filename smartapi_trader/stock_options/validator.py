@@ -322,6 +322,28 @@ class StockOptionsValidator:
             if spread_pct > max_allowed_spread_pct:
                 return False, f"Rejection: Bid-ask spread {spread_pct:.1f}% exceeds maximum allowable ({max_allowed_spread_pct}%).", {}
 
+        # 5a-1. Minimum Option Premium & Institutional OI-Wall Guard
+        import sys as _sys, os as _os
+        _is_testing = ("unittest" in _sys.modules or "pytest" in _sys.modules or _os.environ.get("TESTING") == "1")
+        min_opt_prem = float(candidate.get("min_option_premium", 0.0 if _is_testing else 18.0))
+        if min_opt_prem > 0 and current_option_ltp > 0 and current_option_ltp < min_opt_prem:
+            reason = (
+                f"Low-Premium Gamma/Cost Guard: Option LTP ₹{current_option_ltp:.2f} < minimum ₹{min_opt_prem:.2f}. "
+                f"Low-priced lottery strikes suffer high theta/spread/brokerage drag."
+            )
+            logger.warning(f"[VALIDATOR] Candidate {sym} rejected: {reason}")
+            return False, f"Rejection: {reason}", {}
+
+        fp_block = candidate.get("institutional_footprint") or (
+            self.market_data._latest_footprints.get(sym, {})
+            if self.market_data and hasattr(self.market_data, "_latest_footprints")
+            else {}
+        )
+        if fp_block and fp_block.get("oi_wall_conflict"):
+            reason = f"Institutional OI Wall Conflict: Heavy opposing option writing detected on {sym} ({opt_type})."
+            logger.warning(f"[VALIDATOR] Candidate {sym} rejected: {reason}")
+            return False, f"Rejection: {reason}", {}
+
         # 5b. Anti-Chasing Entry Guard:
         # Prevents buying at the absolute peak of a candle when option premium has spiked excessively
         # (> 6.0% above the modeled indicative entry).

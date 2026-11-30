@@ -44,6 +44,7 @@ class SniperILSMEStrategy(BaseStrategy):
         self.risk_cfg = config.get("risk", {})
         self.symbols_cfg = symbols_config.get("indices", {})
         self.index_tokens = {k: str(v.get("spot_token", "")) for k, v in self.symbols_cfg.items()}
+        self.index_futures_tokens: Dict[str, str] = {}  # underlying -> FUTIDX NFO token
         
         # State tracking per underlying: "NIFTY", "BANKNIFTY", "SENSEX"
         self.active_indices = self.cfg.get("active_indices", ["NIFTY", "BANKNIFTY", "SENSEX"])
@@ -504,12 +505,19 @@ class SniperILSMEStrategy(BaseStrategy):
         if token not in self.bars:
             self.bars[token] = {"3m": [], "15m": []}
 
-        # Identify which underlying this token belongs to
+        # Identify which underlying this token belongs to (spot or companion Index Future)
         target_underlying = None
+        is_future_bar = False
         for sym_name, sym_info in self.symbols_cfg.items():
             if str(token) == str(sym_info.get("spot_token")):
                 target_underlying = sym_name
                 break
+        if not target_underlying:
+            for sym_name, f_tok in self.index_futures_tokens.items():
+                if str(token) == str(f_tok):
+                    target_underlying = sym_name
+                    is_future_bar = True
+                    break
 
         if not target_underlying or target_underlying not in self.active_indices:
             return
@@ -528,6 +536,9 @@ class SniperILSMEStrategy(BaseStrategy):
             self.bars[token][tf].append(event)
             if len(self.bars[token][tf]) > 50:
                 self.bars[token][tf].pop(0)
+
+            if is_future_bar:
+                return
 
             # Update VWAP from bar
             self.state[target_underlying]["vwap"] = event.vwap
@@ -1153,6 +1164,13 @@ class SniperILSMEStrategy(BaseStrategy):
 
                     # Execution: Bearish Pullback or Bearish Donchian Breakdown
                     if is_bearish_pullback:
+                        if ist_time() < time(9, 50) and st.get("sweep_status") == "NONE":
+                            logger.info(f"[STRATEGY] 🛡️ Early-Session Pullback Guard: Skipped un-swept BUY_PE pullback on {underlying} before 09:50 IST.")
+                            return
+                        fut_ok, fut_msg = self._check_futures_institutional_flow(underlying, "BEARISH")
+                        if not fut_ok:
+                            logger.info(f"[STRATEGY] 🛡️ Institutional Footprint Guard ({underlying} PE): {fut_msg}")
+                            return
                         if self._is_direction_locked(underlying, "BUY_PE"):
                             logger.info(f"[STRATEGY] 🛡️ Directional Anti-Trap: Blocked BUY_PE pullback on {underlying} due to active post-loss lockout.")
                             return
@@ -1181,6 +1199,10 @@ class SniperILSMEStrategy(BaseStrategy):
                         st["armed_fvg"] = None
 
                     elif curr_bar.close < d_low and curr_bar.close < vwap and ema_fast < ema_slow and (min_vd <= vwap_dist_bear <= max_vd_bear):
+                        fut_ok, fut_msg = self._check_futures_institutional_flow(underlying, "BEARISH")
+                        if not fut_ok:
+                            logger.info(f"[STRATEGY] 🛡️ Institutional Footprint Guard ({underlying} PE Breakdown): {fut_msg}")
+                            return
                         if self._is_direction_locked(underlying, "BUY_PE"):
                             logger.info(f"[STRATEGY] 🛡️ Directional Anti-Trap: Blocked BUY_PE breakdown on {underlying} due to active post-loss lockout.")
                             return
@@ -1227,6 +1249,13 @@ class SniperILSMEStrategy(BaseStrategy):
 
                     # Execution: Bullish Pullback or Bullish Donchian Breakout
                     elif is_bullish_pullback:
+                        if ist_time() < time(9, 50) and st.get("sweep_status") == "NONE":
+                            logger.info(f"[STRATEGY] 🛡️ Early-Session Pullback Guard: Skipped un-swept BUY_CE pullback on {underlying} before 09:50 IST.")
+                            return
+                        fut_ok, fut_msg = self._check_futures_institutional_flow(underlying, "BULLISH")
+                        if not fut_ok:
+                            logger.info(f"[STRATEGY] 🛡️ Institutional Footprint Guard ({underlying} CE): {fut_msg}")
+                            return
                         if self._is_direction_locked(underlying, "BUY_CE"):
                             logger.info(f"[STRATEGY] 🛡️ Directional Anti-Trap: Blocked BUY_CE pullback on {underlying} due to active post-loss lockout.")
                             return
@@ -1256,6 +1285,10 @@ class SniperILSMEStrategy(BaseStrategy):
 
                     # Bullish Momentum Expansion: 3m Close breaks Donchian high above VWAP with EMA 9 > 21 & outside OR
                     elif curr_bar.close > d_high and curr_bar.close > vwap and ema_fast > ema_slow and (min_vd <= vwap_dist_bull <= max_vd_bull):
+                        fut_ok, fut_msg = self._check_futures_institutional_flow(underlying, "BULLISH")
+                        if not fut_ok:
+                            logger.info(f"[STRATEGY] 🛡️ Institutional Footprint Guard ({underlying} CE Breakout): {fut_msg}")
+                            return
                         if self._is_direction_locked(underlying, "BUY_CE"):
                             logger.info(f"[STRATEGY] 🛡️ Directional Anti-Trap: Blocked BUY_CE breakout on {underlying} due to active post-loss lockout.")
                             return
@@ -1299,6 +1332,52 @@ class SniperILSMEStrategy(BaseStrategy):
                             logger.info(f"[STRATEGY] {status_msg}")
                             await self._generate_sniper_signal(underlying, "BUY_CE", curr_bar.close, st["armed_fvg"])
                             st["armed_fvg"] = None
+
+    def register_index_future_token(self, underlying: str, fut_token: str) -> None:
+        """Registers the near-month NFO Future token for an index so 3m real volume & delta can be read."""
+        sym = str(underlying or "").upper().strip()
+        tok = str(fut_token or "").strip()
+        if sym and tok:
+            self.index_futures_tokens[sym] = tok
+
+    def _check_futures_institutional_flow(self, underlying: str, direction: str) -> Tuple[bool, str]:
+        """
+        Verifies real exchange Futures volume & directional candle delta when companion FUTIDX
+        bars are available. Falls back permissively when no Futures stream is connected.
+        """
+        fut_tok = self.index_futures_tokens.get(underlying)
+        if not fut_tok:
+            return True, "No Futures feed mapped"
+        fut_bars = self.bars.get(fut_tok, {}).get("3m", [])
+        if len(fut_bars) < 5:
+            return True, "Insufficient Futures bars"
+
+        vols = [b.volume for b in fut_bars if getattr(b, "volume", 0) > 0]
+        if len(vols) < 5:
+            return True, "No Futures volume ticks yet"
+
+        prior_vols = vols[-21:-1] if len(vols) > 2 else vols[:-1]
+        sma_vol = sum(prior_vols) / max(1, len(prior_vols))
+        latest_vol = vols[-1]
+        vol_ratio = latest_vol / max(1.0, sma_vol)
+
+        min_fut_mult = float(self.cfg.get("futures_volume_multiplier", 1.15))
+        if vol_ratio < min_fut_mult:
+            return False, f"Weak Futures Volume ({latest_vol:,} = {vol_ratio:.2f}x < {min_fut_mult:.2f}x SMA)"
+
+        recent3 = fut_bars[-3:]
+        delta_sum = 0.0
+        for b in recent3:
+            rng = max(0.01, b.high - b.low)
+            bar_pos = ((b.close - b.low) - (b.high - b.close)) / rng  # [-1, +1]
+            delta_sum += float(b.volume) * bar_pos
+
+        if direction.upper() in ("BULLISH", "CE") and delta_sum < (-latest_vol * 0.25):
+            return False, f"Negative Futures Delta ({delta_sum:,.0f}) opposes Bullish CE"
+        if direction.upper() in ("BEARISH", "PE") and delta_sum > (latest_vol * 0.25):
+            return False, f"Positive Futures Delta ({delta_sum:,.0f}) opposes Bearish PE"
+
+        return True, f"Futures Flow Confirmed (Vol: {vol_ratio:.2f}x, Delta: {delta_sum:+,.0f})"
 
     async def _evaluate_fvg_retest(self, underlying: str, current_price: float):
         """Triggers sniper limit order when spot retraces into the Fair Value Gap zone."""

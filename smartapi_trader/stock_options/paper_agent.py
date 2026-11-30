@@ -654,10 +654,10 @@ class StockOptionsPaperAgent:
                 now_dt = datetime.now()
                 is_testing = ("unittest" in sys.modules or "pytest" in sys.modules or os.environ.get("TESTING") == "1")
 
-                # 09:15 - 09:20 IST Opening Bell Stabilization Lock: Hold in armed state to avoid opening gap whipsaws
-                if not is_testing and is_market_hours(now_dt) and dt_time(9, 15) <= now_dt.time() < dt_time(9, 20):
-                    logger.info(f"[PAPER_AGENT] ⏳ Setup for {sym} held in armed state: Opening bell stabilization lock active (09:15-09:20 IST). Awaiting 09:20 range settlement.")
-                    return self.arm_candidate(candidate, plan_id=plan_id, current_spot=spot, reason="Opening bell stabilization (09:15-09:20 IST)")
+                # 09:15 - 09:45 IST Opening Range & Institutional Footprint Stabilization Lock
+                if not is_testing and is_market_hours(now_dt) and dt_time(9, 15) <= now_dt.time() < dt_time(9, 45):
+                    logger.info(f"[PAPER_AGENT] ⏳ Setup for {sym} held in armed state: Opening footprint lock active (09:15-09:45 IST). Awaiting opening chop settlement.")
+                    return self.arm_candidate(candidate, plan_id=plan_id, current_spot=spot, reason="Opening range footprint stabilization (09:15-09:45 IST)")
 
                 # 13:45 IST Entry Cutoff Guard: Block late afternoon entries during live market hours
                 if not is_testing and is_market_hours(now_dt) and now_dt.time() >= dt_time(13, 45):

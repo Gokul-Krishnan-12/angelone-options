@@ -870,6 +870,58 @@ class StockUniverseManager:
             logger.debug(f"[STOCK_UNIVERSE] Error looking up contract by symbol {tradingsymbol}: {e}")
         return None
 
+    def resolve_near_month_future(self, symbol: str, instrument_type: str = "FUTSTK") -> Optional[Dict[str, Any]]:
+        """Resolves the nearest active monthly Futures contract (FUTSTK or FUTIDX) from instruments DB."""
+        sym = str(symbol or "").upper().strip()
+        inst_type = str(instrument_type or "FUTSTK").upper().strip()
+        if not sym:
+            return None
+
+        cache = getattr(self, "_futures_contract_cache", None)
+        if cache is None:
+            self._futures_contract_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+            cache = self._futures_contract_cache
+        cache_key = (sym, inst_type)
+        if cache_key in cache:
+            return cache[cache_key]
+
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT token, symbol, name, expiry, lotsize, exch_seg, tick_size
+                    FROM instruments
+                    WHERE name = ? AND instrumenttype = ? AND expiry != ''
+                    ORDER BY (token LIKE 'NFO_%' OR token LIKE 'SYN_%') ASC
+                """, (sym, inst_type))
+                rows = cursor.fetchall()
+                today_date = datetime.now().date()
+                ranked: List[Tuple[Any, Dict[str, Any]]] = []
+                for row in rows:
+                    exp_str = str(row["expiry"] or "").strip()
+                    try:
+                        exp_dt = datetime.strptime(exp_str, "%d%b%Y").date()
+                    except Exception:
+                        continue
+                    if exp_dt < today_date:
+                        continue
+                    ranked.append((exp_dt, {
+                        "symboltoken": str(row["token"]),
+                        "tradingsymbol": str(row["symbol"]),
+                        "underlying": sym,
+                        "expiry": exp_str,
+                        "lotsize": int(row["lotsize"] or 1),
+                        "exchange": str(row["exch_seg"] or "NFO"),
+                        "tick_size": float(row["tick_size"] or 0.05),
+                    }))
+                if ranked:
+                    ranked.sort(key=lambda item: item[0])
+                    cache[cache_key] = ranked[0][1]
+                    return ranked[0][1]
+        except Exception as e:
+            logger.debug(f"[STOCK_UNIVERSE] Futures resolution failed for {sym} ({inst_type}): {e}")
+        return None
+
     @staticmethod
     def get_sector_for_stock(symbol: str) -> str:
         """Returns the normalized sector name for an NSE F&O stock."""

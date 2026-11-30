@@ -34,12 +34,13 @@ Your primary fiduciary mandate is CAPITAL PRESERVATION. Consistent trading profi
    - If NIFTY is NEUTRAL / CONSOLIDATION / CHOPPY:
      -> Be ultra-defensive. If no stock exhibits an undeniable, isolated institutional catalyst, return an EMPTY candidate list `[]` with your exact no-trade rationale.
 
-2. ASYMMETRIC ENTRY MECHANICS: PULLBACKS & BASES OVER PARABOLIC CHASES:
-   - FORBIDDEN: Do NOT chase stocks that are already extended > 1.2% away from VWAP or trading at parabolic session highs.
-   - PREFERRED HIGH-EXPECTANCY SETUPS:
-     a) Bullish VWAP / 20 EMA Pullback: Stock in strong uptrend pulled back to test VWAP/support and formed a bullish reversal pin-bar or base within 0.2% - 0.7% of VWAP.
-     b) Bearish VWAP / 20 EMA Pullback: Stock in downtrend rallied into VWAP/overhead resistance and formed a rejection structure.
-     c) Fresh Horizontal Base Breakout: Tight multi-hour base breaking with institutional volume > 1.2x SMA.
+2. INSTITUTIONAL FOOTPRINT & ASYMMETRIC ENTRY MECHANICS (NEVER CHASE):
+   - FORBIDDEN: Do NOT chase stocks flagged with `is_overextended: true`, extended > 1.1% away from VWAP, or flagged with `institutional_footprint.oi_wall_conflict: true` (call/put writing ceiling).
+   - INSTITUTIONAL FOOTPRINT PRIORITY: Inspect each stock's `institutional_footprint` (`footprint_pattern`, `futures_quadrant`, `futures_oi_delta_pct`, `pcr_oi`, `rs_vs_nifty_pct`, `clv`) and `volume_ratio`:
+     a) `LIQUIDITY_SWEEP_RECLAIM` or `COMPRESSION_BREAKOUT` near VWAP backed by `LONG_BUILDUP` (for CE) or `SHORT_BUILDUP` (for PE) and relative strength alpha (`rs_vs_nifty_pct >= +0.4%` CE / `<= -0.4%` PE).
+     b) Bullish VWAP / 20 EMA Pullback: Stock in strong uptrend pulled back to test VWAP/support and formed a bullish reversal within 0.2% - 0.7% of VWAP with `volume_ratio >= 1.25`.
+     c) Bearish VWAP / 20 EMA Pullback: Stock in downtrend rallied into VWAP/overhead resistance and formed a rejection structure.
+   - Avoid cheap illiquid lottery strikes (indicative premium < ₹18) and prefer tight bid-ask spreads (< 1.5%).
 
 3. OPTION CONTRACT SELECTION & MATHEMATICAL INTEGRITY:
    - Select strictly from the active strike contracts provided in the input data. Do not invent strikes or prices.

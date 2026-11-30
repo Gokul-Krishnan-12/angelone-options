@@ -443,12 +443,24 @@ class TradingOrchestrator:
                 self.strategy.symbols_config = self.symbols
         self._notify_regulatory_sync_if_any(idx_changes, fo_changes)
 
-        # Subscribe to spot indices from symbols.yaml
+        # Subscribe to spot indices and near-month NFO Futures (for real volume & delta footprint)
         for sym_name, sym_info in self.symbols.get("indices", {}).items():
             if sym_info.get("is_active"):
                 token = str(sym_info.get("spot_token"))
                 exch = sym_info.get("exchange", "NSE")
                 self.stream_client.subscribe(token=token, symbol=sym_name, exchange=exch, mode=2)
+                try:
+                    fut_contract = self.stock_universe.resolve_near_month_future(sym_name, "FUTIDX")
+                    if fut_contract and str(fut_contract.get("symboltoken", "")).isdigit():
+                        f_tok = str(fut_contract["symboltoken"])
+                        f_sym = fut_contract["tradingsymbol"]
+                        f_exch = fut_contract.get("exchange", "NFO")
+                        self.stream_client.subscribe(token=f_tok, symbol=f_sym, exchange=f_exch, mode=2)
+                        if hasattr(self.strategy, "register_index_future_token"):
+                            self.strategy.register_index_future_token(sym_name, f_tok)
+                        logger.info(f"[ORCHESTRATOR] 📊 Subscribed to Index Future {f_sym} ({f_tok}) for real volume footprint.")
+                except Exception as fe:
+                    logger.debug(f"[ORCHESTRATOR] Index Future subscription skipped for {sym_name}: {fe}")
 
         # Re-subscribe to any active open positions recovered from storage for SL/TP management
         for sym, pos in self.state_mgr.positions.items():

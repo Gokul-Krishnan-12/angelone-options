@@ -33,6 +33,9 @@ class StockMarketDataService:
         self._spot_quote_cache: Dict[str, Dict[str, Any]] = {}  # symbol -> {ltp, open, high, low, close, volume, ts}
         self._candle_cache: Dict[str, Tuple[List[Any], float]] = {}  # symbol -> (bars, ts)
         self._oi_snapshot_cache: Dict[str, Tuple[int, float]] = {}  # token -> (initial_oi, ts)
+        self._futures_oi_baseline: Dict[str, Tuple[int, float, float]] = {}  # symbol -> (initial_oi, initial_ltp, ts)
+        self._option_chain_baseline: Dict[str, Tuple[int, int, float]] = {}  # symbol -> (ce_oi, pe_oi, ts)
+        self._latest_footprints: Dict[str, Dict[str, Any]] = {}  # symbol -> latest institutional footprint snapshot
         self._invalid_spot_tokens: Dict[str, float] = {}  # symbol -> timestamp when token failed AB4046
         self._resolved_nse_tokens: Dict[str, str] = {}  # symbol -> verified NSE equity token from instruments DB
         self._last_rest_ts: float = 0.0
@@ -269,6 +272,64 @@ class StockMarketDataService:
         else:
             vol_ratio = 1.0
 
+        # 6. Institutional Multi-Bar Price-Volume Footprint Detection
+        latest_o, latest_h, latest_l, latest_c = parsed[-1][1], parsed[-1][2], parsed[-1][3], parsed[-1][4]
+        latest_rng = max(0.01, latest_h - latest_l)
+        clv = round((latest_c - latest_l) / latest_rng, 2)  # 0.0=closed at low, 1.0=closed at high
+        upper_wick_ratio = (latest_h - max(latest_o, latest_c)) / latest_rng
+        lower_wick_ratio = (min(latest_o, latest_c) - latest_l) / latest_rng
+        vwap_dist_pct = round(((latest_c - vwap) / max(1.0, vwap)) * 100.0, 2) if vwap > 0 else 0.0
+
+        footprint_pattern = "NONE"
+        footprint_score = 0.0
+        bias_hint = "BULLISH" if latest_c >= vwap else "BEARISH"
+
+        # Pattern A: Liquidity Sweep + Institutional Reclaim (stop-hunt reversal back through swing/VWAP)
+        if len(parsed) >= 6:
+            lookback_slice = parsed[-6:-1]
+            prior_swing_low = min(b[3] for b in lookback_slice)
+            prior_swing_high = max(b[2] for b in lookback_slice)
+            if latest_l < prior_swing_low and latest_c > prior_swing_low and lower_wick_ratio >= 0.30 and clv >= 0.60 and vol_ratio >= 1.3:
+                footprint_pattern = "LIQUIDITY_SWEEP_RECLAIM"
+                footprint_score = 22.0
+                bias_hint = "BULLISH"
+            elif latest_h > prior_swing_high and latest_c < prior_swing_high and upper_wick_ratio >= 0.30 and clv <= 0.40 and vol_ratio >= 1.3:
+                footprint_pattern = "LIQUIDITY_SWEEP_RECLAIM"
+                footprint_score = 22.0
+                bias_hint = "BEARISH"
+
+        # Pattern B: Tight VWAP Compression-to-Expansion Breakout
+        if footprint_pattern == "NONE" and len(parsed) >= 6 and atr_5m > 0:
+            prior_bars = parsed[-6:-1]
+            prior_avg_rng = sum(max(0.01, b[2] - b[3]) for b in prior_bars) / len(prior_bars)
+            prior_high = max(b[2] for b in prior_bars)
+            prior_low = min(b[3] for b in prior_bars)
+            compressed = prior_avg_rng <= (atr_5m * 0.90)
+            if compressed and vol_ratio >= 1.45:
+                if latest_c > prior_high and clv >= 0.70 and abs(vwap_dist_pct) <= 1.1:
+                    footprint_pattern = "COMPRESSION_BREAKOUT"
+                    footprint_score = 20.0
+                    bias_hint = "BULLISH"
+                elif latest_c < prior_low and clv <= 0.30 and abs(vwap_dist_pct) <= 1.1:
+                    footprint_pattern = "COMPRESSION_BREAKOUT"
+                    footprint_score = 20.0
+                    bias_hint = "BEARISH"
+
+        # Pattern C: Clean Institutional VWAP Volume Expansion (non-extended)
+        if footprint_pattern == "NONE" and vol_ratio >= 1.35 and abs(vwap_dist_pct) <= 1.0:
+            if latest_c > vwap and ema9 >= ema21 and clv >= 0.65:
+                footprint_pattern = "VWAP_VOLUME_EXPANSION"
+                footprint_score = 14.0
+                bias_hint = "BULLISH"
+            elif latest_c < vwap and ema9 <= ema21 and clv <= 0.35:
+                footprint_pattern = "VWAP_VOLUME_EXPANSION"
+                footprint_score = 14.0
+                bias_hint = "BEARISH"
+
+        if abs(vwap_dist_pct) > 1.25:
+            footprint_pattern = f"{footprint_pattern}_OVEREXTENDED" if footprint_pattern != "NONE" else "OVEREXTENDED"
+            footprint_score = max(0.0, footprint_score - 12.0)
+
         return {
             "vwap": round(vwap, 2),
             "ema9": round(ema9, 2),
@@ -276,6 +337,11 @@ class StockMarketDataService:
             "rsi_14": round(rsi, 1),
             "atr_14": round(atr_14, 2),
             "volume_ratio": vol_ratio,
+            "clv": clv,
+            "vwap_dist_pct": vwap_dist_pct,
+            "footprint_pattern": footprint_pattern,
+            "footprint_score": footprint_score,
+            "footprint_bias": bias_hint,
             "session_high": round(max(b[2] for b in session_bars), 2),
             "session_low": round(min(b[3] for b in session_bars), 2),
             "session_open": round(session_bars[0][1], 2),
@@ -401,6 +467,9 @@ class StockMarketDataService:
             rsi = candle_metrics["rsi_14"]
             atr_14 = candle_metrics["atr_14"]
             vol_ratio = candle_metrics["volume_ratio"]
+            clv = candle_metrics["clv"]
+            footprint_pattern = candle_metrics["footprint_pattern"]
+            footprint_score = candle_metrics["footprint_score"]
             data_source = "LIVE_CANDLES"
         else:
             vwap = round((day_high + day_low + spot) / 3.0, 2)
@@ -411,6 +480,9 @@ class StockMarketDataService:
             ema21 = round((day_open * 0.5) + (vwap * 0.5), 2)
             rsi = round(50.0 + min(35.0, max(-35.0, ((spot - vwap) / real_range) * 50.0)), 1) if real_range > 0 else 50.0
             vol_ratio = 1.0 if not is_live_quote else round(1.0 + min(1.5, abs(intraday_move) * 0.35), 2)
+            clv = round((spot - day_low) / max(0.01, day_high - day_low), 2) if (day_high > day_low) else 0.5
+            footprint_pattern = "LIVE_QUOTE_ONLY" if is_live_quote else "NONE"
+            footprint_score = 0.0
             data_source = "LIVE_QUOTE_ONLY" if is_live_quote else "OFFLINE_FALLBACK"
 
         intraday_change_pct = round(((spot - day_open) / day_open) * 100.0, 2) if day_open > 0 else 0.0
@@ -423,25 +495,38 @@ class StockMarketDataService:
             is_bullish = spot >= vwap
         opt_type = "CE" if is_bullish else "PE"
 
-        # Resolve both ATM CE and PE contracts for real option chain / OI telemetry
+        # Resolve ATM + 1-step OTM CE/PE contracts and near-month Futures in one batched NFO call
         ce_contract = self.universe_mgr.resolve_stock_option_contract(
             symbol=symbol, spot_price=spot, option_type="CE", strike_offset=0
         )
         pe_contract = self.universe_mgr.resolve_stock_option_contract(
             symbol=symbol, spot_price=spot, option_type="PE", strike_offset=0
         )
+        ce_otm_contract = self.universe_mgr.resolve_stock_option_contract(
+            symbol=symbol, spot_price=spot, option_type="CE", strike_offset=1
+        )
+        pe_otm_contract = self.universe_mgr.resolve_stock_option_contract(
+            symbol=symbol, spot_price=spot, option_type="PE", strike_offset=-1
+        )
+        fut_contract = self.universe_mgr.resolve_near_month_future(symbol, "FUTSTK")
         contract = ce_contract if opt_type == "CE" else pe_contract
 
         strike_val = float(contract.get("strike", spot)) if contract else spot
         default_exp = (datetime.now() + timedelta(days=25)).strftime("%d-%b-%Y").upper()
         expiry_str = contract.get("expiry", default_exp) if contract else default_exp
 
-        # Fetch real NFO option chain FULL data (LTP, OI, Volume, Bid/Ask Spread) for CE + PE in 1 API call
+        # Fetch real NFO FULL data (Futures OI + ATM/OTM1 CE/PE OI, Volume, Bid/Ask Spread) in 1 API call
         ce_tok = str(ce_contract.get("symboltoken") or ce_contract.get("token") or "").strip() if ce_contract else ""
         pe_tok = str(pe_contract.get("symboltoken") or pe_contract.get("token") or "").strip() if pe_contract else ""
+        ce_otm_tok = str(ce_otm_contract.get("symboltoken") or ce_otm_contract.get("token") or "").strip() if ce_otm_contract else ""
+        pe_otm_tok = str(pe_otm_contract.get("symboltoken") or pe_otm_contract.get("token") or "").strip() if pe_otm_contract else ""
+        fut_tok = str(fut_contract.get("symboltoken") or "").strip() if fut_contract else ""
+
         live_chain: Dict[str, Dict[str, Any]] = {}
         if include_candles and smart_conn:
-            nfo_tokens = [t for t in (ce_tok, pe_tok) if t and t.isdigit()]
+            nfo_tokens = list(dict.fromkeys(
+                t for t in (ce_tok, pe_tok, ce_otm_tok, pe_otm_tok, fut_tok) if t and t.isdigit()
+            ))
             if nfo_tokens:
                 try:
                     self._throttle_rest(0.36)
@@ -452,6 +537,8 @@ class StockMarketDataService:
                             ltp_v = float(f_data.get("ltp") or 0.0)
                             oi_v = int(f_data.get("opnInterest") or 0)
                             vol_v = int(f_data.get("tradeVolume") or 0)
+                            open_v = float(f_data.get("open") or 0.0)
+                            close_v = float(f_data.get("close") or 0.0)
                             depth = f_data.get("depth") or {}
                             buys = depth.get("buy") or []
                             sells = depth.get("sell") or []
@@ -463,6 +550,8 @@ class StockMarketDataService:
                             spread_v = round(((ask_v - bid_v) / mid_v) * 100.0, 2) if mid_v > 0 else 0.0
                             live_chain[ftok] = {
                                 "ltp": ltp_v,
+                                "open": open_v,
+                                "close": close_v,
                                 "oi": oi_v,
                                 "volume": vol_v,
                                 "bid": bid_v,
@@ -484,30 +573,77 @@ class StockMarketDataService:
 
         ce_live = live_chain.get(ce_tok, {})
         pe_live = live_chain.get(pe_tok, {})
+        ce_otm_live = live_chain.get(ce_otm_tok, {})
+        pe_otm_live = live_chain.get(pe_otm_tok, {})
+        fut_live = live_chain.get(fut_tok, {})
+
         ce_prem = round(ce_live["ltp"], 2) if ce_live.get("ltp", 0) > 0 else ce_calc_prem
         pe_prem = round(pe_live["ltp"], 2) if pe_live.get("ltp", 0) > 0 else pe_calc_prem
         indicative_prem = ce_prem if opt_type == "CE" else pe_prem
 
-        ce_oi = int(ce_live.get("oi") or 0)
-        pe_oi = int(pe_live.get("oi") or 0)
+        ce_oi = int(ce_live.get("oi") or 0) + int(ce_otm_live.get("oi") or 0)
+        pe_oi = int(pe_live.get("oi") or 0) + int(pe_otm_live.get("oi") or 0)
         pcr_oi = round(pe_oi / max(1, ce_oi), 2) if (ce_oi > 0 or pe_oi > 0) else None
         primary_live = ce_live if opt_type == "CE" else pe_live
         primary_spread_pct = float(primary_live.get("spread_pct") or 0.0)
         primary_oi = int(primary_live.get("oi") or 0)
         primary_opt_vol = int(primary_live.get("volume") or 0)
 
-        # Real Option Chain / OI description (zero random/synthetic percentages)
+        # Multi-Strike Option Chain Session ΔOI & Wall Detection
+        ce_oi_delta_pct = 0.0
+        pe_oi_delta_pct = 0.0
         if ce_oi > 0 or pe_oi > 0:
+            if symbol not in self._option_chain_baseline:
+                self._option_chain_baseline[symbol] = (ce_oi, pe_oi, time.time())
+            base_ce, base_pe, _ = self._option_chain_baseline[symbol]
+            if base_ce > 0:
+                ce_oi_delta_pct = round(((ce_oi - base_ce) / base_ce) * 100.0, 2)
+            if base_pe > 0:
+                pe_oi_delta_pct = round(((pe_oi - base_pe) / base_pe) * 100.0, 2)
+
+        call_wall_ceiling = bool(
+            ce_oi > 0 and pe_oi > 0 and ce_oi > (pe_oi * 1.45) and ce_oi_delta_pct >= (pe_oi_delta_pct + 2.0)
+        )
+        put_wall_floor = bool(
+            ce_oi > 0 and pe_oi > 0 and pe_oi > (ce_oi * 1.45) and pe_oi_delta_pct >= (ce_oi_delta_pct + 2.0)
+        )
+        oi_wall_conflict = (call_wall_ceiling if opt_type == "CE" else put_wall_floor)
+
+        # Near-Month Stock Futures ΔOI & Price-OI Institutional Quadrant
+        fut_ltp = float(fut_live.get("ltp") or 0.0)
+        fut_oi = int(fut_live.get("oi") or 0)
+        fut_vol = int(fut_live.get("volume") or 0)
+        fut_oi_delta_pct = 0.0
+        fut_quadrant = "UNAVAILABLE"
+        if fut_ltp > 0 and fut_oi > 0:
+            if symbol not in self._futures_oi_baseline:
+                ref_fut = float(fut_live.get("close") or fut_live.get("open") or fut_ltp)
+                self._futures_oi_baseline[symbol] = (fut_oi, ref_fut, time.time())
+            base_fut_oi, base_fut_px, _ = self._futures_oi_baseline[symbol]
+            fut_oi_delta_pct = round(((fut_oi - base_fut_oi) / max(1, base_fut_oi)) * 100.0, 2)
+            fut_px_chg_pct = round(((fut_ltp - base_fut_px) / max(1.0, base_fut_px)) * 100.0, 2) if base_fut_px > 0 else intraday_change_pct
+            if fut_px_chg_pct >= 0.20:
+                fut_quadrant = "LONG_BUILDUP" if fut_oi_delta_pct >= 0.0 else "SHORT_COVERING"
+            elif fut_px_chg_pct <= -0.20:
+                fut_quadrant = "SHORT_BUILDUP" if fut_oi_delta_pct >= 0.0 else "LONG_UNWINDING"
+            else:
+                fut_quadrant = "NEUTRAL"
+
+        # Real Option Chain & Futures OI description (zero random/synthetic percentages)
+        if ce_oi > 0 or pe_oi > 0 or fut_oi > 0:
             base_oi = self._oi_snapshot_cache.get(ce_tok if opt_type == "CE" else pe_tok, (primary_oi, 0))[0]
             oi_chg_pct = round(((primary_oi - base_oi) / max(1, base_oi)) * 100.0, 2) if base_oi > 0 else 0.0
-            oi_buildup_type = "LIVE_OPTION_CHAIN"
+            oi_buildup_type = fut_quadrant if fut_quadrant != "UNAVAILABLE" else "LIVE_OPTION_CHAIN"
+            wall_note = " | OI WALL CONFLICT" if oi_wall_conflict else ""
             oi_buildup = (
-                f"Live Option Chain: PCR {pcr_oi:.2f} | CE OI: {ce_oi:,} | PE OI: {pe_oi:,} "
-                f"| Primary Strike OI: {primary_oi:,} ({oi_chg_pct:+.1f}% session delta, Vol: {primary_opt_vol:,})"
+                f"Futures: {fut_quadrant} (OI: {fut_oi:,}, ΔOI: {fut_oi_delta_pct:+.1f}%, Vol: {fut_vol:,}) | "
+                f"Option Chain (ATM+OTM1): PCR {pcr_oi if pcr_oi is not None else 'N/A'} | "
+                f"CE OI: {ce_oi:,} ({ce_oi_delta_pct:+.1f}%) | PE OI: {pe_oi:,} ({pe_oi_delta_pct:+.1f}%) | "
+                f"Strike OI: {primary_oi:,} ({oi_chg_pct:+.1f}%){wall_note}"
             )
         else:
             oi_buildup_type = "UNAVAILABLE"
-            oi_buildup = "Live option chain OI unavailable — evaluate price/volume/VWAP structure only."
+            oi_buildup = "Live Futures/Option chain OI unavailable — evaluate price/volume/VWAP structure only."
 
         # High-Beta Volatility & Dynamic Risk:Reward Calculation
         is_high_beta = is_high_beta_stock(symbol) or (atr_14 / max(1.0, spot)) >= 0.022
@@ -549,6 +685,20 @@ class StockMarketDataService:
             }
         ]
 
+        footprint_snapshot = {
+            "footprint_pattern": footprint_pattern,
+            "footprint_score": footprint_score,
+            "clv": clv,
+            "futures_quadrant": fut_quadrant,
+            "futures_oi_delta_pct": fut_oi_delta_pct,
+            "ce_oi_delta_pct": ce_oi_delta_pct,
+            "pe_oi_delta_pct": pe_oi_delta_pct,
+            "pcr_oi": pcr_oi,
+            "oi_wall_conflict": oi_wall_conflict,
+        }
+        if include_candles:
+            self._latest_footprints[symbol] = footprint_snapshot
+
         return {
             "symbol": symbol,
             "name": meta.get("name", symbol),
@@ -569,6 +719,23 @@ class StockMarketDataService:
             "pcr_oi": pcr_oi,
             "primary_spread_pct": primary_spread_pct,
             "primary_oi": primary_oi,
+            "futures_quadrant": fut_quadrant,
+            "futures_oi": fut_oi,
+            "futures_oi_delta_pct": fut_oi_delta_pct,
+            "ce_oi_delta_pct": ce_oi_delta_pct,
+            "pe_oi_delta_pct": pe_oi_delta_pct,
+            "oi_wall_conflict": oi_wall_conflict,
+            "institutional_footprint": {
+                "footprint_pattern": footprint_pattern,
+                "footprint_score": footprint_score,
+                "clv": clv,
+                "futures_quadrant": fut_quadrant,
+                "futures_oi_delta_pct": fut_oi_delta_pct,
+                "ce_oi_delta_pct": ce_oi_delta_pct,
+                "pe_oi_delta_pct": pe_oi_delta_pct,
+                "pcr_oi": pcr_oi,
+                "oi_wall_conflict": oi_wall_conflict,
+            },
             "sector_confluence": sector_confluence,
             "breaking_news_sentiment": "No automated news feed connected — assess pure price, VWAP, volume & OI confluence.",
             "news_headline": "No automated news feed connected",
@@ -617,6 +784,18 @@ class StockMarketDataService:
         # Stage 1: Fast batch quote pull (reduces ~200 HTTP calls to ~5 batched calls)
         self._batch_fetch_spot_quotes(clean_symbols)
 
+        # Compute benchmark NIFTY intraday change for Relative Strength alpha
+        nifty_chg_pct = 0.0
+        try:
+            from smartapi_trader.web.app import ctx
+            n_lvl = ctx.state_manager.spot_levels.get("NIFTY", {}) if ctx.state_manager else {}
+            n_spot = float(n_lvl.get("spot") or 0.0)
+            n_ref = float(n_lvl.get("open") or n_lvl.get("close") or 0.0)
+            if n_spot > 0 and n_ref > 0:
+                nifty_chg_pct = ((n_spot - n_ref) / n_ref) * 100.0
+        except Exception:
+            pass
+
         def _score_summary(summary: Dict[str, Any]) -> float:
             vol_score = min(30.0, (summary["volume_ratio"] / 2.0) * 30.0)
             trend_score = 30.0 if (
@@ -630,19 +809,38 @@ class StockMarketDataService:
                 liq_score = 10.0
             atr_score = min(20.0, (summary["atr_14"] / max(1.0, summary["spot"])) * 1000.0)
 
+            # Institutional Footprint & Futures/OI Confluence Bonus/Penalty
+            fp = summary.get("institutional_footprint") or {}
+            fp_score = float(fp.get("footprint_score") or 0.0)
+            fq = str(summary.get("futures_quadrant") or fp.get("futures_quadrant") or "")
+            if (summary["trend"] == "BULLISH" and fq == "LONG_BUILDUP") or (summary["trend"] == "BEARISH" and fq == "SHORT_BUILDUP"):
+                fp_score += 12.0
+            elif (summary["trend"] == "BULLISH" and fq == "SHORT_COVERING") or (summary["trend"] == "BEARISH" and fq == "LONG_UNWINDING"):
+                fp_score += 6.0
+
+            # Relative Strength Alpha vs NIFTY 50
+            rs_nifty = round(float(summary.get("intraday_change_pct") or 0.0) - nifty_chg_pct, 2)
+            summary["rs_vs_nifty_pct"] = rs_nifty
+            if isinstance(summary.get("institutional_footprint"), dict):
+                summary["institutional_footprint"]["rs_vs_nifty_pct"] = rs_nifty
+            if (summary["trend"] == "BULLISH" and rs_nifty >= 0.45) or (summary["trend"] == "BEARISH" and rs_nifty <= -0.45):
+                fp_score += 8.0
+
             overextension_penalty = 0.0
+            if summary.get("oi_wall_conflict"):
+                overextension_penalty += 22.0
             vwap = float(summary.get("vwap") or 0.0)
             spot = float(summary.get("spot") or 0.0)
             rsi = float(summary.get("rsi_14") or 50.0)
             if vwap > 0 and spot > 0:
                 dist_pct = abs(spot - vwap) / vwap * 100.0
-                if dist_pct > 1.4:
-                    overextension_penalty += min(25.0, (dist_pct - 1.4) * 20.0)
+                if dist_pct > 1.2:
+                    overextension_penalty += min(25.0, (dist_pct - 1.2) * 20.0)
             if rsi > 75 or rsi < 25:
                 overextension_penalty += 15.0
 
             summary["is_overextended"] = (overextension_penalty > 0.0)
-            return round(max(0.0, vol_score + trend_score + liq_score + atr_score - overextension_penalty), 2)
+            return round(max(0.0, vol_score + trend_score + liq_score + atr_score + fp_score - overextension_penalty), 2)
 
         coarse_scored = []
         for sym in clean_symbols:
