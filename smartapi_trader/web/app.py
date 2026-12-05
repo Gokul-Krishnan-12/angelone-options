@@ -115,9 +115,18 @@ async def startup_event():
     if ctx.event_bus:
         ctx.event_bus.subscribe("*", _forward_bus_events)
 
+@app.get("/institutional", response_class=HTMLResponse)
+async def serve_institutional_ui(request: Request):
+    """Renders the Groww-style Institutional Intelligence UI."""
+    snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
+    return templates.TemplateResponse(request=request, name="index.html", context={"snapshot": snapshot})
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_dashboard(request: Request):
-    """Renders the Groww-style Institutional Trading Control Plane."""
+    """Renders the React trading control plane (or fallback template)."""
+    react_index = os.path.join(REACT_DIST, "index.html")
+    if os.path.exists(react_index):
+        return FileResponse(react_index)
     snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
     return templates.TemplateResponse(request=request, name="index.html", context={"snapshot": snapshot})
 
@@ -1252,6 +1261,9 @@ async def serve_spa_fallback(full_path: str, request: Request):
     if os.path.isfile(target_file):
         return FileResponse(target_file)
     
+    react_index = os.path.join(REACT_DIST, "index.html")
+    if os.path.exists(react_index):
+        return FileResponse(react_index)
     snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
     return templates.TemplateResponse(request=request, name="index.html", context={"snapshot": snapshot})
     snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
