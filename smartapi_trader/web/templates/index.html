@@ -152,7 +152,7 @@
       <span>AngelOne Institutional</span>
     </div>
     <div class="nav-right">
-      <span class="pill" id="mode-pill">PAPER MODE</span>
+      <button class="btn" id="mode-toggle-btn" onclick="toggleMode()" style="border-color:var(--emerald);color:var(--emerald-dark);">PAPER MODE (Switch to LIVE)</button>
       <button class="btn btn-primary" onclick="syncEOD()">Sync NSE EOD</button>
     </div>
   </nav>
@@ -258,7 +258,12 @@
         if (stRes.ok) {
           const st = await stRes.json();
           const p = st.paper_ledger || {};
-          document.getElementById('mode-pill').textContent = (st.execution_mode || 'PAPER') + ' MODE';
+          const mode = st.execution_mode || 'PAPER';
+          window._currentMode = mode;
+          const btn = document.getElementById('mode-toggle-btn');
+          btn.textContent = mode === 'LIVE' ? 'LIVE MODE (Switch to PAPER)' : 'PAPER MODE (Switch to LIVE)';
+          btn.style.borderColor = mode === 'LIVE' ? 'var(--red)' : 'var(--emerald)';
+          btn.style.color = mode === 'LIVE' ? 'var(--red)' : 'var(--emerald-dark)';
           document.getElementById('paper-capital').textContent = '₹' + Number(p.capital || 100000).toLocaleString('en-IN', {minimumFractionDigits: 2});
           const pnl = Number(p.net_pnl || 0);
           const pnlEl = document.getElementById('net-pnl');
@@ -314,6 +319,17 @@
       } catch (e) {
         console.error(e);
       }
+    }
+
+    async function toggleMode() {
+      const nextMode = window._currentMode === 'LIVE' ? 'PAPER' : 'LIVE';
+      if (nextMode === 'LIVE' && !confirm('Switch to LIVE REAL MONEY mode?')) return;
+      const res = await fetch('/api/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: nextMode })
+      });
+      if (res.ok) refreshDashboard();
     }
 
     async function syncEOD() {
