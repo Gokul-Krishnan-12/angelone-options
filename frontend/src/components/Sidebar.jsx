@@ -23,6 +23,7 @@ export default function Sidebar({ state, isOpen, onClose }) {
     { to: '/overnight-ai-planner', label: 'Intraday AI Scanner', icon: Search },
     { to: '/stock-options-trading', label: 'Stock Options Live', icon: Zap },
     { to: '/stock-options-paper-trading', label: 'Stock Options Paper', icon: ShieldCheck },
+    { to: '/institutional-swing', label: 'Institutional & Swing', icon: Activity },
     { to: '/orders', label: 'Orders & Positions', icon: FileText },
     { to: '/paper', label: 'Index Paper Agent', icon: Activity },
     { to: '/agent', label: 'Index Real Agent', icon: PlayCircle },
