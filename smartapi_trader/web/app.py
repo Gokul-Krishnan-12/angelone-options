@@ -1252,8 +1252,7 @@ async def serve_spa_fallback(full_path: str, request: Request):
     if os.path.isfile(target_file):
         return FileResponse(target_file)
     
-    react_index = os.path.join(REACT_DIST, "index.html")
-    if os.path.exists(react_index):
-        return FileResponse(react_index)
+    snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
+    return templates.TemplateResponse(request=request, name="index.html", context={"snapshot": snapshot})
     snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
     return templates.TemplateResponse(request=request, name="index.html", context={"snapshot": snapshot})
