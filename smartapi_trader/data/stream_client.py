@@ -46,7 +46,7 @@ class SmartStreamClient:
         self.feed_token = feed_token
         logger.info("[STREAM] Updated WebSocket auth & feed tokens.")
 
-    def subscribe(self, token: str, symbol: str, exchange: str = "NSE", mode: int = 2):
+    def subscribe(self, token: str, symbol: str, exchange: str = "NSE", mode: int = 3):
         """Adds a token to the active subscription list."""
         self.subscribed_tokens[token] = {
             "token": token,
@@ -212,6 +212,10 @@ class SmartStreamClient:
             raw_ask = message.get("best_ask_price")
             ask = float(raw_ask) / 100.0 if raw_ask is not None else round(ltp + 0.10, 2)
             vol = int(message.get("volume_trade_for_the_day", 0) or 0)
+            oi = int(message.get("open_interest", 0) or 0)
+            ltq = int(message.get("last_traded_quantity", 0) or 0)
+            b5_buy = message.get("best_5_buy_data") or []
+            b5_sell = message.get("best_5_sell_data") or []
             
             raw_open = message.get("open_price_of_the_day")
             open_p = float(raw_open) / 100.0 if raw_open is not None else ltp
@@ -235,6 +239,10 @@ class SmartStreamClient:
                 best_bid=bid,
                 best_ask=ask,
                 spread=round(max(0.05, ask - bid), 2),
+                open_interest=oi,
+                last_traded_quantity=ltq,
+                best_5_buy=b5_buy if isinstance(b5_buy, list) else [],
+                best_5_sell=b5_sell if isinstance(b5_sell, list) else [],
                 tick_time=str(message.get("exchange_timestamp", time.time()))
             )
             self.last_tick_time = time.time()

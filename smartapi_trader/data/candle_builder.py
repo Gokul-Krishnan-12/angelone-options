@@ -121,11 +121,14 @@ class CandleAggregator:
             }
 
         s_data = self.session_data[token]
-        # Calculate tick volume increment
-        vol_delta = 1
+        # Calculate tick volume increment (prefer monotonic TTQ, then LTQ, else synthetic fallback)
         if tick.volume > s_data["last_cum_volume"]:
             vol_delta = tick.volume - int(s_data["last_cum_volume"])
             s_data["last_cum_volume"] = tick.volume
+        elif getattr(tick, "last_traded_quantity", 0) > 0:
+            vol_delta = int(tick.last_traded_quantity)
+        else:
+            vol_delta = 1
         
         s_data["pv_sum"] += (tick.ltp * vol_delta)
         s_data["vol_sum"] += vol_delta

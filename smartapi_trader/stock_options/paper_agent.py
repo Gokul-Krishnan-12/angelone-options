@@ -454,20 +454,19 @@ class StockOptionsPaperAgent:
                 # If breakeven is active (sl >= entry_p), exit immediately to preserve locked capital.
                 # If initial risk phase (sl < entry_p), verify whether spot has actually breached structural invalidation.
                 inval_level = float(pos.get("invalidation_level", 0.0) or 0.0)
-                hard_sl_floor = entry_p * 0.78  # Max 22% hard floor to prevent holding through catastrophic collapse
+                hard_sl_floor = entry_p * 0.85  # Tightened 15% hard floor (was 22%) to prevent catastrophic collapse
                 is_be_sl = (sl >= entry_p)
 
                 spot_invalidated = True
                 if not is_be_sl and inval_level > 0 and current_ltp > hard_sl_floor and self.market_data:
                     try:
-                        # Ensure underlying equity spot token is subscribed to WebSocket for fast spot reads
                         if hasattr(self.market_data, "_get_active_stream_client"):
                             stream = self.market_data._get_active_stream_client()
                             stk_meta = NSE_FO_STOCKS.get(underlying, {})
                             stk_tok = str(stk_meta.get("token_nse") or "").strip()
                             if stream and stk_tok and stk_tok not in stream.subscribed_tokens:
                                 try:
-                                    stream.subscribe(token=stk_tok, symbol=f"{underlying}-EQ", exchange="NSE", mode=2)
+                                    stream.subscribe(token=stk_tok, symbol=f"{underlying}-EQ", exchange="NSE", mode=3)
                                 except Exception:
                                     pass
 

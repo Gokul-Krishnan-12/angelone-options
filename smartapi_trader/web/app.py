@@ -58,6 +58,7 @@ class WebContext:
     risk_manager: Optional[Any] = None
     notifier: Optional[Any] = None
     telegram_bot: Optional[Any] = None
+    institutional_runner: Optional[Any] = None
 
 ctx = WebContext()
 
@@ -1224,6 +1225,27 @@ async def websocket_telemetry_endpoint(websocket: WebSocket):
         ws_manager.disconnect(websocket)
     except Exception:
         ws_manager.disconnect(websocket)
+
+@app.get("/api/institutional/status")
+async def get_institutional_status():
+    if ctx.institutional_runner is None:
+        from smartapi_trader.intelligence.paper_runner import InstitutionalPaperRunner
+        ctx.institutional_runner = InstitutionalPaperRunner()
+    return ctx.institutional_runner.get_status()
+
+@app.get("/api/institutional/signals")
+async def get_institutional_signals(limit: int = 20):
+    if ctx.institutional_runner is None:
+        from smartapi_trader.intelligence.paper_runner import InstitutionalPaperRunner
+        ctx.institutional_runner = InstitutionalPaperRunner()
+    return {"signals": ctx.institutional_runner.get_recent_signals(limit=limit)}
+
+@app.post("/api/institutional/eod-sync")
+async def trigger_institutional_eod_sync():
+    if ctx.institutional_runner is None:
+        from smartapi_trader.intelligence.paper_runner import InstitutionalPaperRunner
+        ctx.institutional_runner = InstitutionalPaperRunner()
+    return await ctx.institutional_runner.run_eod_sync()
 
 # SPA Client-Side Routing Fallback
 @app.get("/{full_path:path}")

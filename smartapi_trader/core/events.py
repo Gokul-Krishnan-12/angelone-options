@@ -40,6 +40,10 @@ class TickEvent(BaseEvent):
     best_bid: float = 0.0
     best_ask: float = 0.0
     spread: float = 0.0
+    open_interest: int = 0
+    last_traded_quantity: int = 0
+    best_5_buy: list[Dict[str, Any]] = field(default_factory=list)
+    best_5_sell: list[Dict[str, Any]] = field(default_factory=list)
     tick_time: str = ""
 
 @dataclass
@@ -56,6 +60,7 @@ class BarEvent(BaseEvent):
     volume: int = 0
     vwap: float = 0.0
     is_closed: bool = False
+    has_real_volume: bool = True
     bar_start_time: str = ""
 
 @dataclass

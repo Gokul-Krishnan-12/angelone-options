@@ -1,303 +1,328 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SmartAPI Sniper // Quantitative Index Options Trading Engine</title>
-  <link rel="stylesheet" href="/static/css/style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AngelOne Institutional — Groww-Style Terminal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #F8F9FA;
+      --surface: #FFFFFF;
+      --border: #E8EAEF;
+      --text: #44475B;
+      --muted: #7C7E8C;
+      --emerald: #00D09C;
+      --emerald-dark: #00B386;
+      --red: #EB5B3C;
+      --shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .navbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 18px;
+      color: var(--text);
+    }
+    .brand-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--emerald) 0%, #5367FF 100%);
+    }
+    .nav-right { display: flex; align-items: center; gap: 12px; }
+    .pill {
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #EEFBF7;
+      color: var(--emerald-dark);
+      border: 1px solid #C6F3E7;
+    }
+    .btn {
+      padding: 8px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn-primary {
+      background: var(--emerald);
+      color: #FFFFFF;
+      border-color: var(--emerald);
+    }
+    .btn-primary:hover { background: var(--emerald-dark); }
+    .container { max-width: 1240px; margin: 24px auto; padding: 0 20px; }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+    .card-label { font-size: 12px; color: var(--muted); font-weight: 500; margin-bottom: 6px; }
+    .card-value { font-size: 22px; font-weight: 700; color: var(--text); }
+    .pos { color: var(--emerald-dark); }
+    .neg { color: var(--red); }
+    .tabs {
+      display: flex;
+      gap: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+      background: var(--surface);
+      padding: 0 20px;
+      border-radius: 12px 12px 0 0;
+    }
+    .tab {
+      padding: 14px 4px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .tab.active {
+      color: var(--emerald-dark);
+      border-bottom-color: var(--emerald);
+    }
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow-x: auto;
+      box-shadow: var(--shadow);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      padding: 14px 16px;
+      color: var(--muted);
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+      background: #FAFAFC;
+    }
+    td { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+    tr:last-child td { border-bottom: none; }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-buy { background: #EEFBF7; color: var(--emerald-dark); }
+    .badge-sell { background: #FDECE8; color: var(--red); }
+  </style>
 </head>
 <body>
+  <nav class="navbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <span>AngelOne Institutional</span>
+    </div>
+    <div class="nav-right">
+      <span class="pill" id="mode-pill">PAPER MODE</span>
+      <button class="btn btn-primary" onclick="syncEOD()">Sync NSE EOD</button>
+    </div>
+  </nav>
 
-  <!-- Top Header Control Bar -->
-  <header class="top-header">
-    <div class="brand-wrapper">
-      <div class="brand-badge">ILSME v2.0</div>
-      <div>
-        <div class="brand-title">ANGEL ONE SMARTAPI SNIPER</div>
-        <div class="brand-subtitle">Low-Frequency Index Options Algorithmic Execution Plane</div>
+  <main class="container">
+    <div class="grid-4">
+      <div class="card">
+        <div class="card-label">Paper Capital</div>
+        <div class="card-value" id="paper-capital">₹1,00,000.00</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Net P&L</div>
+        <div class="card-value" id="net-pnl">₹0.00</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Active Strategies</div>
+        <div class="card-value" style="font-size:15px;" id="active-strats">MIS Equity + Swing CNC</div>
+      </div>
+      <div class="card">
+        <div class="card-label">IIE Signals / Filings</div>
+        <div class="card-value" id="iie-counts">0 / 0</div>
       </div>
     </div>
 
-    <div class="header-actions">
-      <!-- Heartbeat & Latency Indicator -->
-      <div class="heartbeat-pill">
-        <span class="pulse-dot" id="heartbeat-dot"></span>
-        <span id="ws-status-text" class="mono font-semibold">FEED CONNECTED</span>
-        <span class="mono text-dim">|</span>
-        <span id="latency-text" class="mono text-dim">12ms</span>
-      </div>
-
-      <!-- Prominent Mode Switcher Toggle -->
-      <button id="mode-btn" class="mode-toggle-btn mode-paper" onclick="openModeModal()">
-        <span class="pulse-dot"></span>
-        PAPER TRADING [Simulated]
-      </button>
-
-      <!-- Global Panic Kill Switch -->
-      <button class="panic-btn" onclick="openPanicModal()">
-        <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
-        PANIC / KILL SWITCH
-      </button>
-    </div>
-  </header>
-
-  <!-- Emergency Panic Alert Banner -->
-  <div id="panic-indicator" style="display: none; background: rgba(255,23,68,0.2); border-bottom: 1px solid #ff1744; padding: 0.75rem 1.5rem; text-align: center;">
-    <span class="mono font-bold" style="color: #ff5252; margin-right: 1rem;">⚠️ EMERGENCY PANIC ACTIVE — STRATEGY HALTED & ALL POSITIONS LIQUIDATED</span>
-    <button class="reset-panic-btn" onclick="resetPanic()">Clear Panic & Resume Strategy</button>
-  </div>
-
-  <main class="dashboard-container">
-
-    <!-- METRICS HUD -->
-    <section class="metrics-hud">
-      <!-- Real-time P&L -->
-      <div class="card">
-        <div class="card-title">
-          <span>Real-Time Intraday P&L</span>
-          <span class="mono" id="hud-pnl-pct">+0.00%</span>
-        </div>
-        <div class="metric-value mono text-profit" id="hud-pnl">+₹0.00</div>
-        <div class="metric-subtitle">Net Realized + Unrealized Options P&L</div>
-      </div>
-
-      <!-- Account Equity -->
-      <div class="card">
-        <div class="card-title">
-          <span>Account Equity</span>
-          <span class="brand-badge">CAPITAL</span>
-        </div>
-        <div class="metric-value mono" id="hud-equity">₹100,000.00</div>
-        <div class="metric-subtitle">Total Portfolio Valuation</div>
-      </div>
-
-      <!-- Available Margin -->
-      <div class="card">
-        <div class="card-title">
-          <span>Available Margin</span>
-          <span class="mono text-dim">RMS</span>
-        </div>
-        <div class="metric-value mono" id="hud-margin">₹100,000.00</div>
-        <div class="metric-subtitle">Free Cash for Intraday Buying</div>
-      </div>
-
-      <!-- Daily Drawdown Gauge -->
-      <div class="card">
-        <div class="card-title">
-          <span>Daily Risk Monitor</span>
-          <span class="mono" style="color: #ff5252;">Max Limit: 3.0%</span>
-        </div>
-        <div class="metric-value mono" id="hud-drawdown">0.00%</div>
-        <div class="drawdown-bar-track">
-          <div class="drawdown-bar-fill" id="drawdown-fill"></div>
-          <div class="drawdown-threshold-marker"></div>
-        </div>
-        <div class="metric-subtitle">Circuit breaker triggers liquidation at 3.0%</div>
-      </div>
-
-      <!-- Trade Budget Counter -->
-      <div class="card">
-        <div class="card-title">
-          <span>Daily Trade Quota</span>
-          <span class="brand-badge">ILSME</span>
-        </div>
-        <div class="metric-value mono" id="hud-trades-counter" style="font-size: 1.45rem;">0 of 2 Trades Taken</div>
-        <div class="trade-slots">
-          <div class="slot-dot" id="slot-1"></div>
-          <div class="slot-dot" id="slot-2"></div>
-        </div>
-        <div class="metric-subtitle">Strict 2 setups/day preserves edge & reduces churn</div>
-      </div>
-    </section>
-
-    <!-- MARKET RADAR & SNIPER SIGNAL MONITOR -->
-    <section class="radar-grid">
-      <!-- Underlying Spot Tickers -->
-      <div class="card">
-        <div class="card-title">
-          <span>Market Radar // Spot Indices Telemetry</span>
-          <span class="mono text-dim">NSE / BSE Live</span>
-        </div>
-        <div class="index-ticker-row">
-          <!-- Nifty 50 -->
-          <div class="index-box">
-            <div class="index-name">
-              <span>NIFTY 50</span>
-              <span class="brand-badge">WEEKLY</span>
-            </div>
-            <div class="index-price mono" id="spot-NIFTY">24,850.00</div>
-            <div class="index-levels mono">
-              <span id="vwap-NIFTY">VWAP: 24,845.00</span>
-              <span id="range-NIFTY">PDH: 24,950 | PDL: 24,720</span>
-            </div>
-          </div>
-
-          <!-- Bank Nifty -->
-          <div class="index-box">
-            <div class="index-name">
-              <span>BANK NIFTY</span>
-              <span class="brand-badge" style="background:#ffab00; color:#000;">MONTHLY</span>
-            </div>
-            <div class="index-price mono" id="spot-BANKNIFTY">52,400.00</div>
-            <div class="index-levels mono">
-              <span id="vwap-BANKNIFTY">VWAP: 52,380.00</span>
-              <span id="range-BANKNIFTY">PDH: 52,700 | PDL: 52,100</span>
-            </div>
-          </div>
-
-          <!-- Sensex -->
-          <div class="index-box">
-            <div class="index-name">
-              <span>BSE SENSEX</span>
-              <span class="brand-badge">WEEKLY</span>
-            </div>
-            <div class="index-price mono" id="spot-SENSEX">81,200.00</div>
-            <div class="index-levels mono">
-              <span id="vwap-SENSEX">VWAP: 81,180.00</span>
-              <span id="range-SENSEX">PDH: 81,600 | PDL: 80,800</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Sniper Strategy State Machine Monitor -->
-      <div class="card strategy-status-card">
-        <div class="card-title">
-          <span>Sniper State Machine // ILSME</span>
-          <span class="mono text-dim">15m Macro + 3m Micro</span>
-        </div>
-
-        <div style="font-size: 0.95rem; font-weight: 600; color: var(--neon-cyan); margin-top: 0.25rem;" id="strategy-status-text">
-          Scanning for Liquidity Sweep
-        </div>
-
-        <div class="state-step-container">
-          <div class="state-step active" id="step-scan">1. Scanning</div>
-          <div class="state-step" id="step-sweep">2. Sweep</div>
-          <div class="state-step" id="step-fvg">3. FVG Armed</div>
-          <div class="state-step" id="step-trade">4. In Trade</div>
-        </div>
-
-        <div>
-          <div style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; margin-bottom: 0.35rem;">Operator Trigger Simulator</div>
-          <div class="test-triggers">
-            <button class="btn-trigger" onclick="triggerTestSignal('NIFTY', 'BUY_CE')">Trigger Nifty Call</button>
-            <button class="btn-trigger" onclick="triggerTestSignal('NIFTY', 'BUY_PE')">Trigger Nifty Put</button>
-            <button class="btn-trigger" onclick="triggerTestSignal('BANKNIFTY', 'BUY_CE')">Trigger BNF Call</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ACTIVE POSITIONS & WORKING ORDERS -->
-    <section class="card">
-      <div class="card-title">
-        <span>Active Derivatives Exposure & Bracket Management</span>
-        <span class="mono text-dim">Live Delta 0.50-0.55 Contracts</span>
-      </div>
-      <div class="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th>Contract Symbol</th>
-              <th>Type</th>
-              <th>Lots (Units)</th>
-              <th>Entry Price</th>
-              <th>Live LTP</th>
-              <th>Unrealized P&L</th>
-              <th>Stop Loss (Displacement)</th>
-              <th>Target 1 (+2.0R)</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="positions-body">
-            <tr>
-              <td colspan="9" style="text-align:center; color: var(--text-dim); padding: 2rem;">
-                No active options positions. Waiting for Institutional Sweep setup.
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- WORKING ORDERS & EVENT LOG -->
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem;">
-      <!-- Orders Table -->
-      <section class="card">
-        <div class="card-title">
-          <span>Execution Order Book</span>
-          <span class="mono text-dim">Audit Trail</span>
-        </div>
-        <div class="table-container">
-          <table>
-            <thead>
-              <tr>
-                <th>Order ID</th>
-                <th>Symbol</th>
-                <th>Type</th>
-                <th>Quantity @ Price</th>
-                <th>Status</th>
-                <th>Time</th>
-              </tr>
-            </thead>
-            <tbody id="orders-body">
-              <tr>
-                <td colspan="6" style="text-align:center; color: var(--text-dim); padding: 1.5rem;">
-                  No recent orders.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- Live Event Console Log -->
-      <section class="card">
-        <div class="card-title">
-          <span>Live Execution Event Console</span>
-          <span class="mono text-dim">Loguru Telemetry</span>
-        </div>
-        <div class="console-box" id="console-logs">
-          <div class="log-line mono">
-            <span class="log-time">[BOOT]</span>
-            <span class="log-level-INFO">[SYSTEM]</span>
-            <span>SmartAPI Quantitative Index Options Execution Engine initialized.</span>
-          </div>
-        </div>
-      </section>
+    <div class="tabs">
+      <div class="tab active" onclick="switchTab('signals', this)">Institutional Signals</div>
+      <div class="tab" onclick="switchTab('positions', this)">Open Positions</div>
+      <div class="tab" onclick="switchTab('orders', this)">Orders</div>
+      <div class="tab" onclick="switchTab('history', this)">Trade History</div>
     </div>
 
+    <div class="table-wrap" id="panel-signals">
+      <table>
+        <thead>
+          <tr>
+            <th>Time (IST)</th>
+            <th>Symbol</th>
+            <th>Asset Class</th>
+            <th>Regime</th>
+            <th>Direction</th>
+            <th>IFS Score</th>
+            <th>AI Gate</th>
+          </tr>
+        </thead>
+        <tbody id="signals-body">
+          <tr><td colspan="7" style="text-align:center;color:var(--muted);">Loading institutional signals...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-wrap" id="panel-positions" style="display:none;">
+      <table>
+        <thead>
+          <tr><th>Symbol</th><th>Qty</th><th>Entry</th><th>LTP</th><th>Unrealized P&L</th></tr>
+        </thead>
+        <tbody id="positions-body">
+          <tr><td colspan="5" style="text-align:center;color:var(--muted);">No open positions.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-wrap" id="panel-orders" style="display:none;">
+      <table>
+        <thead>
+          <tr><th>Order ID</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Status</th></tr>
+        </thead>
+        <tbody id="orders-body">
+          <tr><td colspan="6" style="text-align:center;color:var(--muted);">No orders today.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-wrap" id="panel-history" style="display:none;">
+      <table>
+        <thead>
+          <tr><th>Date / Exit Time</th><th>Symbol</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Charges</th><th>Net P&L</th><th>Exit Reason</th></tr>
+        </thead>
+        <tbody id="history-body">
+          <tr><td colspan="8" style="text-align:center;color:var(--muted);">No completed trades yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
   </main>
 
-  <!-- Mode Confirmation Modal -->
-  <div class="modal-overlay" id="mode-modal">
-    <div class="modal-box">
-      <div class="modal-title">Confirm Execution Mode Switch</div>
-      <div class="modal-desc" id="mode-warning-text">
-        Are you sure you want to change the active execution venue?
-      </div>
-      <div class="modal-actions">
-        <button class="btn-secondary" onclick="closeModeModal()">Cancel</button>
-        <button class="btn-danger" id="confirm-mode-btn" onclick="confirmModeChange()">Confirm Switch to <span id="target-mode-name"></span></button>
-      </div>
-    </div>
-  </div>
+  <script>
+    function switchTab(name, el) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      el.classList.add('active');
+      ['signals', 'positions', 'orders', 'history'].forEach(p => {
+        document.getElementById('panel-' + p).style.display = (p === name) ? 'block' : 'none';
+      });
+    }
 
-  <!-- Panic Confirmation Modal -->
-  <div class="modal-overlay" id="panic-modal">
-    <div class="modal-box" style="border-color: #ff1744;">
-      <div class="modal-title" style="color: #ff1744;">⚠️ ACTIVATE GLOBAL EMERGENCY PANIC?</div>
-      <div class="modal-desc">
-        This action will immediately bypass all queues, cancel all open working broker orders, execute emergency market liquidations on active positions, and halt the strategy runner.
-      </div>
-      <div class="modal-actions">
-        <button class="btn-secondary" onclick="closePanicModal()">Cancel</button>
-        <button class="btn-danger" onclick="confirmPanic()">CONFIRM EMERGENCY SQUARED-OFF</button>
-      </div>
-    </div>
-  </div>
+    async function refreshDashboard() {
+      try {
+        const [stRes, iieRes, sigRes, ordRes, histRes] = await Promise.all([
+          fetch('/api/state'),
+          fetch('/api/institutional/status'),
+          fetch('/api/institutional/signals?limit=20'),
+          fetch('/api/orders'),
+          fetch('/api/trades/history')
+        ]);
+        if (stRes.ok) {
+          const st = await stRes.json();
+          const p = st.paper_ledger || {};
+          document.getElementById('mode-pill').textContent = (st.execution_mode || 'PAPER') + ' MODE';
+          document.getElementById('paper-capital').textContent = '₹' + Number(p.capital || 100000).toLocaleString('en-IN', {minimumFractionDigits: 2});
+          const pnl = Number(p.net_pnl || 0);
+          const pnlEl = document.getElementById('net-pnl');
+          pnlEl.textContent = (pnl >= 0 ? '+₹' : '-₹') + Math.abs(pnl).toLocaleString('en-IN', {minimumFractionDigits: 2});
+          pnlEl.className = 'card-value ' + (pnl >= 0 ? 'pos' : 'neg');
 
-  <script src="/static/js/dashboard.js"></script>
+          const posList = Object.values(st.positions || {}).filter(x => x.is_open);
+          const posBody = document.getElementById('positions-body');
+          posBody.innerHTML = posList.length ? posList.map(pos => {
+            const upnl = Number(pos.unrealized_pnl || 0);
+            return `<tr><td><strong>${pos.symbol}</strong></td><td>${pos.quantity}</td><td>₹${Number(pos.entry_price||0).toFixed(2)}</td><td>₹${Number(pos.current_ltp||0).toFixed(2)}</td><td class="${upnl>=0?'pos':'neg'}">${upnl>=0?'+₹':'-₹'}${Math.abs(upnl).toFixed(2)}</td></tr>`;
+          }).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--muted);">No open positions.</td></tr>';
+        }
+        if (ordRes.ok) {
+          const od = await ordRes.json();
+          const orders = od.orders || [];
+          document.getElementById('orders-body').innerHTML = orders.length ? orders.slice(0, 30).map(o => `
+            <tr><td>${o.order_id}</td><td><strong>${o.symbol}</strong></td><td><span class="badge ${o.transaction_type==='BUY'?'badge-buy':'badge-sell'}">${o.transaction_type}</span></td><td>${o.quantity}</td><td>₹${Number(o.average_price||o.price||0).toFixed(2)}</td><td>${o.status}</td></tr>
+          `).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No orders today.</td></tr>';
+        }
+        if (histRes.ok) {
+          const hd = await histRes.json();
+          const trades = hd.trades || [];
+          document.getElementById('history-body').innerHTML = trades.length ? trades.slice(0, 50).map(t => {
+            const net = Number(t.net_pnl || 0);
+            return `<tr><td>${t.timestamp || t.date || ''}</td><td><strong>${t.symbol}</strong></td><td>${t.quantity}</td><td>₹${Number(t.entry_price||0).toFixed(2)}</td><td>₹${Number(t.exit_price||0).toFixed(2)}</td><td>₹${Number(t.total_charges||0).toFixed(2)}</td><td class="${net>=0?'pos':'neg'}"><strong>${net>=0?'+₹':'-₹'}${Math.abs(net).toFixed(2)}</strong></td><td>${t.exit_reason || ''}</td></tr>`;
+          }).join('') : '<tr><td colspan="8" style="text-align:center;color:var(--muted);">No completed trades yet.</td></tr>';
+        }
+        if (iieRes.ok) {
+          const iie = await iieRes.json();
+          document.getElementById('iie-counts').textContent = `${iie.footprint_events || 0} / ${iie.corporate_filings || 0}`;
+        }
+        if (sigRes.ok) {
+          const data = await sigRes.json();
+          const rows = data.signals || [];
+          const body = document.getElementById('signals-body');
+          if (!rows.length) {
+            body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);">No institutional footprint signals recorded yet.</td></tr>';
+          } else {
+            body.innerHTML = rows.map(r => `
+              <tr>
+                <td>${r.timestamp_ist || ''}</td>
+                <td><strong>${r.symbol}</strong></td>
+                <td>${r.asset_class}</td>
+                <td>${r.regime}</td>
+                <td><span class="badge ${r.direction === 'BULLISH' ? 'badge-buy' : 'badge-sell'}">${r.direction}</span></td>
+                <td><strong>${r.ifs_score}</strong></td>
+                <td>${r.ai_decision || 'NOT_CALLED'}</td>
+              </tr>
+            `).join('');
+          }
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function syncEOD() {
+      const res = await fetch('/api/institutional/eod-sync', { method: 'POST' });
+      if (res.ok) refreshDashboard();
+    }
+
+    refreshDashboard();
+    setInterval(refreshDashboard, 5000);
+  </script>
 </body>
 </html>

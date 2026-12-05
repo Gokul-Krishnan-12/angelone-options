@@ -400,12 +400,13 @@ class StockOptionsValidator:
 
         if planned_t1 > actual_entry:
             implied_rr = round((planned_t1 - actual_entry) / max(0.1, unit_risk), 2)
-            if 1.35 <= implied_rr <= 4.0:
+            if 1.35 <= implied_rr <= 2.5:
                 actual_t1 = planned_t1
                 recalculated_rr = implied_rr
             else:
-                actual_t1 = round(actual_entry + (unit_risk * target_rr), 2)
-                recalculated_rr = target_rr
+                capped_rr = min(target_rr, 2.5)
+                actual_t1 = round(actual_entry + (unit_risk * capped_rr), 2)
+                recalculated_rr = capped_rr
         else:
             actual_t1 = round(actual_entry + (unit_risk * target_rr), 2)
             recalculated_rr = target_rr
