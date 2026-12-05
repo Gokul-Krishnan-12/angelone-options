@@ -12,7 +12,6 @@ from smartapi_trader.collectors.corp_announcements import CorporateAnnouncements
 from smartapi_trader.intelligence.intel_storage import InstitutionalIntelStorage
 from smartapi_trader.intelligence.microstructure import MicrostructureTracker
 from smartapi_trader.intelligence.attribution_worker import OutcomeAttributionWorker
-from smartapi_trader.strategies.intraday_equity_avwap import IntradayEquityAVWAPStrategy
 from smartapi_trader.strategies.equity_swing_v1 import EquitySwingStrategy
 from smartapi_trader.utils.logger import logger
 
@@ -25,7 +24,6 @@ class InstitutionalPaperRunner:
         self.eod_collector = NSEEODCollector(self.storage)
         self.filings_poller = CorporateAnnouncementsPoller(self.storage)
         self.attribution = OutcomeAttributionWorker(self.storage)
-        self.intraday_strategy = IntradayEquityAVWAPStrategy()
         self.swing_strategy = EquitySwingStrategy()
         self.trackers: Dict[str, MicrostructureTracker] = {}
         self.is_running = True
@@ -44,7 +42,7 @@ class InstitutionalPaperRunner:
         return {
             "status": "RUNNING" if self.is_running else "PAUSED",
             "mode": self.mode,
-            "strategies": ["IntradayEquityAVWAP (MIS)", "EquitySwing (CNC)"],
+            "strategies": ["EquitySwing (CNC)"],
             "footprint_events": fp_count,
             "eod_participant_rows": oi_count,
             "corporate_filings": filings_count,

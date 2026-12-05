@@ -16,7 +16,6 @@ from smartapi_trader.intelligence.footprint_scorer import InstitutionalFootprint
 from smartapi_trader.intelligence.attribution_worker import OutcomeAttributionWorker
 from smartapi_trader.collectors.nse_eod_collector import NSEEODCollector
 from smartapi_trader.collectors.corp_announcements import CorporateAnnouncementsPoller
-from smartapi_trader.strategies.intraday_equity_avwap import IntradayEquityAVWAPStrategy
 from smartapi_trader.strategies.equity_swing_v1 import EquitySwingStrategy
 from smartapi_trader.strategy.walk_forward_backtester import WalkForwardBacktester
 from smartapi_trader.ai.structured_gemini import GeminiSetupDecision, build_gemini_structured_config
@@ -123,15 +122,11 @@ class TestInstitutionalPlatformV2(unittest.TestCase):
         bars[-1]["close"] = bars[-1]["vwap"] + 2.0
         bars[-1]["volume"] = 900
 
-        sig = IntradayEquityAVWAPStrategy.evaluate_bar_sequence(bars, ifs_score=70.0, sector_breadth_pct=65.0)
-        self.assertIsNotNone(sig)
-        self.assertEqual(sig["direction"], "LONG")
-
         swing = EquitySwingStrategy.evaluate_daily_setup(1050.0, 1030.0, 15.0, 55.0, 1.6, 1.2, False)
         self.assertIsNotNone(swing)
 
-        wf = WalkForwardBacktester(initial_capital=100000.0, risk_per_trade=0.01)
-        res = wf.run_fold(bars, lambda b: IntradayEquityAVWAPStrategy.evaluate_bar_sequence(b, ifs_score=70.0) if len(b) == len(bars) else None)
+        wf = WalkForwardBacktester(initial_capital=100000.0, risk_per_trade=0.01, is_intraday=False)
+        res = wf.run_fold(bars, lambda b: swing if len(b) == len(bars) else None)
         self.assertIn("net_pnl", res)
 
     def test_gemini_structured_schema(self):

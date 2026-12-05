@@ -51,7 +51,7 @@ export default function InstitutionalSwing() {
         <div>
           <h1 style={{ fontSize: '18px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
             <Activity size={18} color="#FF5A1F" />
-            Institutional Intelligence & Swing (MIS / CNC)
+            Institutional Intelligence & Swing (CNC)
           </h1>
           <p style={{ fontSize: '12px', color: '#9CA3AF', marginTop: '4px' }}>
             NSE EOD Participant OI + Delivery %, BSE/NSE Corporate Filings, VPIN/CVD & Mode-3 Depth
@@ -90,7 +90,7 @@ export default function InstitutionalSwing() {
         <div style={cardStyle}>
           <div style={{ fontSize: '12px', color: '#9CA3AF' }}>Active Strategies</div>
           <div style={{ fontSize: '15px', fontWeight: 600, color: '#FFFFFF', marginTop: '6px' }}>
-            MIS Equity + Swing CNC
+            Swing CNC
           </div>
         </div>
         <div style={cardStyle}>
