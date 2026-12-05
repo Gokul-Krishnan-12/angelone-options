@@ -8,15 +8,17 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #F8F9FA;
-      --surface: #FFFFFF;
-      --border: #E8EAEF;
-      --text: #44475B;
-      --muted: #7C7E8C;
+      --bg: #0D0E12;
+      --surface: #14151A;
+      --surface-2: #1A1C23;
+      --border: #262932;
+      --text: #F3F4F6;
+      --muted: #9CA3AF;
       --emerald: #00D09C;
       --emerald-dark: #00B386;
-      --red: #EB5B3C;
-      --shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+      --accent: #FF5A1F;
+      --red: #EF4444;
+      --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -39,45 +41,38 @@
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
       font-weight: 700;
-      font-size: 18px;
+      font-size: 16px;
       color: var(--text);
     }
     .brand-dot {
       width: 24px;
       height: 24px;
-      border-radius: 50%;
-      background: linear-gradient(135deg, var(--emerald) 0%, #5367FF 100%);
+      border-radius: 6px;
+      background: linear-gradient(135deg, var(--accent) 0%, #FF8A00 100%);
     }
     .nav-right { display: flex; align-items: center; gap: 12px; }
-    .pill {
-      padding: 6px 12px;
-      border-radius: 20px;
-      font-size: 12px;
-      font-weight: 600;
-      background: #EEFBF7;
-      color: var(--emerald-dark);
-      border: 1px solid #C6F3E7;
-    }
     .btn {
-      padding: 8px 16px;
+      padding: 8px 14px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--surface);
+      background: var(--surface-2);
       color: var(--text);
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12px;
       cursor: pointer;
+      text-decoration: none;
       transition: all 0.15s ease;
     }
+    .btn:hover { border-color: #3B3F4C; }
     .btn-primary {
-      background: var(--emerald);
+      background: var(--accent);
       color: #FFFFFF;
-      border-color: var(--emerald);
+      border-color: var(--accent);
     }
-    .btn-primary:hover { background: var(--emerald-dark); }
-    .container { max-width: 1240px; margin: 24px auto; padding: 0 20px; }
+    .btn-primary:hover { opacity: 0.9; }
+    .container { max-width: 1280px; margin: 24px auto; padding: 0 20px; }
     .grid-4 {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -87,52 +82,52 @@
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 20px;
+      border-radius: 10px;
+      padding: 18px 20px;
       box-shadow: var(--shadow);
     }
     .card-label { font-size: 12px; color: var(--muted); font-weight: 500; margin-bottom: 6px; }
     .card-value { font-size: 22px; font-weight: 700; color: var(--text); }
-    .pos { color: var(--emerald-dark); }
+    .pos { color: var(--emerald); }
     .neg { color: var(--red); }
     .tabs {
       display: flex;
-      gap: 28px;
+      gap: 24px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 20px;
+      margin-bottom: 16px;
       background: var(--surface);
       padding: 0 20px;
-      border-radius: 12px 12px 0 0;
+      border-radius: 10px 10px 0 0;
     }
     .tab {
       padding: 14px 4px;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       color: var(--muted);
       cursor: pointer;
       border-bottom: 2px solid transparent;
     }
     .tab.active {
-      color: var(--emerald-dark);
-      border-bottom-color: var(--emerald);
+      color: var(--accent);
+      border-bottom-color: var(--accent);
     }
     .table-wrap {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 10px;
       overflow-x: auto;
       box-shadow: var(--shadow);
     }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th {
       text-align: left;
-      padding: 14px 16px;
+      padding: 12px 16px;
       color: var(--muted);
       font-weight: 600;
       border-bottom: 1px solid var(--border);
-      background: #FAFAFC;
+      background: var(--surface-2);
     }
-    td { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+    td { padding: 12px 16px; border-bottom: 1px solid var(--border); color: var(--text); }
     tr:last-child td { border-bottom: none; }
     .badge {
       display: inline-block;
@@ -141,8 +136,8 @@
       font-size: 11px;
       font-weight: 600;
     }
-    .badge-buy { background: #EEFBF7; color: var(--emerald-dark); }
-    .badge-sell { background: #FDECE8; color: var(--red); }
+    .badge-buy { background: rgba(0, 208, 156, 0.14); color: var(--emerald); }
+    .badge-sell { background: rgba(239, 68, 68, 0.14); color: var(--red); }
   </style>
 </head>
 <body>
@@ -152,7 +147,8 @@
       <span>AngelOne Institutional</span>
     </div>
     <div class="nav-right">
-      <button class="btn" id="mode-toggle-btn" onclick="toggleMode()" style="border-color:var(--emerald);color:var(--emerald-dark);">PAPER MODE (Switch to LIVE)</button>
+      <a href="/" class="btn">← Main Dashboard</a>
+      <button class="btn" id="mode-toggle-btn" onclick="toggleMode()" style="border-color:var(--emerald);color:var(--emerald);">PAPER MODE (Switch to LIVE)</button>
       <button class="btn btn-primary" onclick="syncEOD()">Sync NSE EOD</button>
     </div>
   </nav>
