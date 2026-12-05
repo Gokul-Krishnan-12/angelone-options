@@ -38,87 +38,119 @@ export default function InstitutionalSwing() {
     }
   };
 
+  const cardStyle = {
+    background: '#14151A',
+    border: '1px solid #262932',
+    borderRadius: '10px',
+    padding: '16px 20px'
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-[#14151A] border border-[#262932] rounded-xl p-5">
+    <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '20px', color: '#F3F4F6' }}>
+      <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
         <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            <Activity className="w-5 h-5 text-orange-400" />
+          <h1 style={{ fontSize: '18px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+            <Activity size={18} color="#FF5A1F" />
             Institutional Intelligence & Swing (MIS / CNC)
           </h1>
-          <p className="text-xs text-gray-400 mt-1">
+          <p style={{ fontSize: '12px', color: '#9CA3AF', marginTop: '4px' }}>
             NSE EOD Participant OI + Delivery %, BSE/NSE Corporate Filings, VPIN/CVD & Mode-3 Depth
           </p>
         </div>
         <button
           onClick={syncEOD}
           disabled={syncing}
-          className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
+          style={{
+            padding: '8px 16px',
+            borderRadius: '8px',
+            background: '#FF5A1F',
+            color: '#FFFFFF',
+            border: 'none',
+            fontSize: '12px',
+            fontWeight: 600,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            opacity: syncing ? 0.6 : 1
+          }}
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+          <RefreshCw size={14} />
           {syncing ? 'Syncing NSE EOD...' : 'Sync NSE EOD'}
         </button>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#14151A] border border-[#262932] rounded-xl p-4">
-          <div className="text-xs text-gray-400">Engine Mode</div>
-          <div className="text-lg font-bold text-emerald-400 mt-1">{status.mode || 'PAPER'} ({status.status || 'RUNNING'})</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px' }}>
+        <div style={cardStyle}>
+          <div style={{ fontSize: '12px', color: '#9CA3AF' }}>Engine Mode</div>
+          <div style={{ fontSize: '18px', fontWeight: 700, color: '#00D09C', marginTop: '6px' }}>
+            {status.mode || 'PAPER'} ({status.status || 'RUNNING'})
+          </div>
         </div>
-        <div className="bg-[#14151A] border border-[#262932] rounded-xl p-4">
-          <div className="text-xs text-gray-400">Active Strategies</div>
-          <div className="text-sm font-semibold text-white mt-1">MIS Equity + Swing CNC</div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: '12px', color: '#9CA3AF' }}>Active Strategies</div>
+          <div style={{ fontSize: '15px', fontWeight: 600, color: '#FFFFFF', marginTop: '6px' }}>
+            MIS Equity + Swing CNC
+          </div>
         </div>
-        <div className="bg-[#14151A] border border-[#262932] rounded-xl p-4">
-          <div className="text-xs text-gray-400">Footprint Events</div>
-          <div className="text-lg font-bold text-white mt-1">{status.footprint_events ?? 0}</div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: '12px', color: '#9CA3AF' }}>Footprint Events</div>
+          <div style={{ fontSize: '18px', fontWeight: 700, color: '#FFFFFF', marginTop: '6px' }}>
+            {status.footprint_events ?? 0}
+          </div>
         </div>
-        <div className="bg-[#14151A] border border-[#262932] rounded-xl p-4">
-          <div className="text-xs text-gray-400">EOD OI / Filings</div>
-          <div className="text-lg font-bold text-white mt-1">
+        <div style={cardStyle}>
+          <div style={{ fontSize: '12px', color: '#9CA3AF' }}>EOD OI / Filings</div>
+          <div style={{ fontSize: '18px', fontWeight: 700, color: '#FFFFFF', marginTop: '6px' }}>
             {status.eod_participant_rows ?? 0} / {status.corporate_filings ?? 0}
           </div>
         </div>
       </div>
 
-      <div className="bg-[#14151A] border border-[#262932] rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-[#262932] text-sm font-semibold text-white">
+      <div style={{ ...cardStyle, padding: 0, overflow: 'hidden' }}>
+        <div style={{ padding: '14px 20px', borderBottom: '1px solid #262932', fontSize: '13px', fontWeight: 600 }}>
           Institutional Footprint Signals
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#1A1C23] text-gray-400 border-b border-[#262932]">
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+            <thead style={{ background: '#1A1C23', color: '#9CA3AF', borderBottom: '1px solid #262932' }}>
               <tr>
-                <th className="px-4 py-3">Time (IST)</th>
-                <th className="px-4 py-3">Symbol</th>
-                <th className="px-4 py-3">Asset Class</th>
-                <th className="px-4 py-3">Regime</th>
-                <th className="px-4 py-3">Direction</th>
-                <th className="px-4 py-3">IFS Score</th>
-                <th className="px-4 py-3">AI Gate</th>
+                <th style={{ padding: '12px 16px' }}>Time (IST)</th>
+                <th style={{ padding: '12px 16px' }}>Symbol</th>
+                <th style={{ padding: '12px 16px' }}>Asset Class</th>
+                <th style={{ padding: '12px 16px' }}>Regime</th>
+                <th style={{ padding: '12px 16px' }}>Direction</th>
+                <th style={{ padding: '12px 16px' }}>IFS Score</th>
+                <th style={{ padding: '12px 16px' }}>AI Gate</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#262932] text-gray-200">
+            <tbody>
               {signals.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
+                  <td colSpan={7} style={{ padding: '28px 16px', textAlign: 'center', color: '#6B7280' }}>
                     No institutional footprint signals recorded yet. Click "Sync NSE EOD" or wait for market hours.
                   </td>
                 </tr>
               ) : (
                 signals.map((s, idx) => (
-                  <tr key={s.event_id || idx} className="hover:bg-[#1A1C23]">
-                    <td className="px-4 py-3">{s.timestamp_ist}</td>
-                    <td className="px-4 py-3 font-semibold text-white">{s.symbol}</td>
-                    <td className="px-4 py-3">{s.asset_class}</td>
-                    <td className="px-4 py-3">{s.regime}</td>
-                    <td className="px-4 py-3">
-                      <span className={`px-2 py-0.5 rounded font-semibold ${s.direction === 'BULLISH' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'}`}>
+                  <tr key={s.event_id || idx} style={{ borderBottom: '1px solid #262932' }}>
+                    <td style={{ padding: '12px 16px' }}>{s.timestamp_ist}</td>
+                    <td style={{ padding: '12px 16px', fontWeight: 600 }}>{s.symbol}</td>
+                    <td style={{ padding: '12px 16px' }}>{s.asset_class}</td>
+                    <td style={{ padding: '12px 16px' }}>{s.regime}</td>
+                    <td style={{ padding: '12px 16px' }}>
+                      <span style={{
+                        padding: '3px 8px',
+                        borderRadius: '6px',
+                        fontWeight: 600,
+                        background: s.direction === 'BULLISH' ? 'rgba(0,208,156,0.15)' : 'rgba(239,68,68,0.15)',
+                        color: s.direction === 'BULLISH' ? '#00D09C' : '#EF4444'
+                      }}>
                         {s.direction}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-bold">{s.ifs_score}</td>
-                    <td className="px-4 py-3">{s.ai_decision || 'NOT_CALLED'}</td>
+                    <td style={{ padding: '12px 16px', fontWeight: 700 }}>{s.ifs_score}</td>
+                    <td style={{ padding: '12px 16px' }}>{s.ai_decision || 'NOT_CALLED'}</td>
                   </tr>
                 ))
               )}
@@ -129,4 +161,3 @@ export default function InstitutionalSwing() {
     </div>
   );
 }
-
