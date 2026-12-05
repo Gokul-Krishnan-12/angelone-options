@@ -117,10 +117,7 @@ async def startup_event():
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_dashboard(request: Request):
-    """Renders the React trading control plane (or fallback template)."""
-    react_index = os.path.join(REACT_DIST, "index.html")
-    if os.path.exists(react_index):
-        return FileResponse(react_index)
+    """Renders the Groww-style Institutional Trading Control Plane."""
     snapshot = ctx.state_manager.get_snapshot() if ctx.state_manager else {}
     return templates.TemplateResponse(request=request, name="index.html", context={"snapshot": snapshot})
 
