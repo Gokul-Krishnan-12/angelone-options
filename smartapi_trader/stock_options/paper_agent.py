@@ -37,13 +37,19 @@ class StockOptionsPaperEngine:
         symbol: str,
         transaction_type: str,
         quantity: int,
-        nominal_price: float
+        nominal_price: float,
+        bid_price: float = 0.0,
+        ask_price: float = 0.0,
+        is_estimated: bool = False
     ) -> Dict[str, Any]:
-        """Simulates realistic fill accounting for slippage and brokerage."""
-        # For BUY: Fill at nominal_price + slippage (Ask fill)
-        # For SELL: Fill at nominal_price - slippage (Bid fill)
-        slip_mult = (1.0 + (self.slippage_pct / 100.0)) if transaction_type == "BUY" else (1.0 - (self.slippage_pct / 100.0))
-        exec_price = round(max(0.05, nominal_price * slip_mult), 2)
+        """Fills BUY at real best_ask and SELL at real best_bid (no synthetic 0.35% multiplier)."""
+        if transaction_type == "BUY" and ask_price > 0:
+            exec_price = round(ask_price, 2)
+        elif transaction_type == "SELL" and bid_price > 0:
+            exec_price = round(bid_price, 2)
+        else:
+            exec_price = round(max(0.05, nominal_price), 2)
+            is_estimated = True
         total_trade_value = round(exec_price * quantity, 2)
         statutory_taxes = round(total_trade_value * 0.000625, 2)  # STT + GST + Stamp duty
         total_charges = round(self.brokerage_per_order + statutory_taxes, 2)
@@ -54,6 +60,7 @@ class StockOptionsPaperEngine:
             "quantity": quantity,
             "nominal_price": nominal_price,
             "executed_price": exec_price,
+            "is_estimated": is_estimated,
             "trade_value": total_trade_value,
             "slippage_points": round(abs(exec_price - nominal_price), 2),
             "charges": total_charges,
@@ -698,31 +705,53 @@ class StockOptionsPaperAgent:
             self.armed_candidates.pop(sym, None)
             self._persist_armed_candidates()
 
-            # Query real live market LTP if market_data service is available
+            # Query real live market LTP, best_bid, best_ask, and exchange timestamp
+            real_bid = 0.0
+            real_ask = 0.0
             if self.market_data:
                 try:
                     c_token = contract.get("instrument_token") or contract.get("symboltoken") or contract.get("token")
                     c_strike = float(contract.get("strike_price") or contract.get("strike") or 0.0)
                     c_symbol = contract.get("tradingsymbol") or contract.get("symbol", "")
                     c_opt_type = contract.get("option_type") or ("CE" if "CE" in c_symbol else "PE")
-                    live_opt_ltp = self.market_data.get_option_ltp(
-                        symbol=c_symbol,
-                        underlying=sym,
-                        token=c_token,
-                        strike=c_strike,
-                        option_type=c_opt_type
-                    )
-                    if live_opt_ltp > 0:
-                        indicative_prem = live_opt_ltp
+                    if hasattr(self.market_data, "get_option_quote"):
+                        q = self.market_data.get_option_quote(symbol=c_symbol, underlying=sym, token=c_token, strike=c_strike, option_type=c_opt_type)
+                        if isinstance(q, dict):
+                            if float(q.get("ltp", 0) or 0) > 0:
+                                indicative_prem = float(q["ltp"])
+                            real_bid = float(q.get("best_bid", 0) or 0)
+                            real_ask = float(q.get("best_ask", 0) or 0)
+                            if q.get("timestamp") is not None:
+                                candidate["quote_age_sec"] = max(0.0, time.time() - float(q["timestamp"]))
+                    else:
+                        live_opt_ltp = self.market_data.get_option_ltp(
+                            symbol=c_symbol,
+                            underlying=sym,
+                            token=c_token,
+                            strike=c_strike,
+                            option_type=c_opt_type
+                        )
+                        if live_opt_ltp > 0:
+                            indicative_prem = live_opt_ltp
+                        stream = getattr(self.market_data, "_get_active_stream_client", lambda: None)()
+                        tick = stream.latest_ticks.get(str(c_token)) if (stream and c_token) else None
+                        if tick:
+                            real_bid = float(getattr(tick, "best_bid", 0) or 0)
+                            real_ask = float(getattr(tick, "best_ask", 0) or 0)
+                            if getattr(tick, "tick_time", ""):
+                                try:
+                                    candidate["quote_age_sec"] = max(0.0, time.time() - float(tick.tick_time))
+                                except Exception:
+                                    pass
                 except Exception as ex:
-                    logger.debug(f"[PAPER_AGENT] Live option LTP query failed for {sym}: {ex}")
+                    logger.debug(f"[PAPER_AGENT] Live option quote query failed for {sym}: {ex}")
 
             is_valid, reason, params = self.validator.validate_candidate_for_execution(
                 candidate=candidate,
                 current_spot=spot,
                 current_option_ltp=indicative_prem,
-                bid_price=indicative_prem * 0.99,
-                ask_price=indicative_prem * 1.01,
+                bid_price=real_bid,
+                ask_price=real_ask,
                 is_paper=True
             )
 
@@ -743,7 +772,9 @@ class StockOptionsPaperAgent:
                 symbol=params["symbol"],
                 transaction_type="BUY",
                 quantity=qty,
-                nominal_price=params["entry_price"]
+                nominal_price=params["entry_price"],
+                bid_price=real_bid,
+                ask_price=real_ask
             )
 
             executed_entry = fill_result["executed_price"]
@@ -851,19 +882,56 @@ class StockOptionsPaperAgent:
                 "remaining_virtual_capital": self.simulation_engine.virtual_balance
             }
 
+    def _fetch_fresh_exit_bid(self, target: Dict[str, Any], fallback_price: float, reason: str) -> tuple[float, bool, bool]:
+        """Returns (bid_price, is_estimated, should_retry)."""
+        fresh_bid = 0.0
+        if self.market_data and hasattr(self.market_data, "get_option_quote"):
+            try:
+                q = self.market_data.get_option_quote(
+                    symbol=target.get("symbol", ""),
+                    underlying=target.get("underlying", ""),
+                    token=target.get("token", ""),
+                    strike=float(target.get("strike") or 0.0),
+                    option_type=target.get("option_type", "CE"),
+                )
+                if isinstance(q, dict) and q.get("timestamp") is not None:
+                    age = max(0.0, time.time() - float(q["timestamp"]))
+                    if age <= 15.0 and float(q.get("best_bid", 0) or 0) > 0:
+                        fresh_bid = float(q["best_bid"])
+            except Exception as ex:
+                logger.warning(f"[PAPER_AGENT] Exit bid fetch failed for {target.get('symbol')}: {ex}")
+
+        if fresh_bid > 0:
+            return fresh_bid, False, False
+
+        is_eod = ("EOD" in reason.upper() or "15:15" in reason)
+        if not is_eod:
+            logger.warning(f"[PAPER_AGENT] No fresh bid for {target.get('symbol')} ({reason}); keeping position open to retry.")
+            return 0.0, False, True
+
+        penalized = round(max(0.05, fallback_price * 0.99), 2)
+        logger.warning(f"[PAPER_AGENT] EOD estimated exit for {target.get('symbol')} @ ₹{penalized} (conservative penalty).")
+        return penalized, True, False
+
     def close_simulated_position(self, symbol: str, exit_nominal_price: float, reason: str = "Manual Exit"):
-        """Simulates exit with slippage and records completed paper trade."""
+        """Simulates exit at real best_bid and records completed paper trade."""
         positions = self.storage.get_positions(is_paper=True, open_only=True)
         target = next((p for p in positions if p["symbol"] == symbol), None)
         if not target:
             return {"status": "error", "message": f"No open paper position found for {symbol}."}
+
+        bid_p, is_est, should_retry = self._fetch_fresh_exit_bid(target, exit_nominal_price, reason)
+        if should_retry:
+            return {"status": "retry", "reason": "No fresh bid quote"}
 
         qty = target["quantity"]
         fill_result = self.simulation_engine.simulate_order_fill(
             symbol=symbol,
             transaction_type="SELL",
             quantity=qty,
-            nominal_price=exit_nominal_price
+            nominal_price=exit_nominal_price,
+            bid_price=bid_p,
+            is_estimated=is_est
         )
 
         exec_exit = fill_result["executed_price"]
@@ -916,11 +984,17 @@ class StockOptionsPaperAgent:
         if not target:
             return {"status": "error", "message": f"No open paper position found for {symbol}."}
 
+        bid_p, is_est, should_retry = self._fetch_fresh_exit_bid(target, exit_nominal_price, reason)
+        if should_retry:
+            return {"status": "retry", "reason": "No fresh bid quote"}
+
         fill_result = self.simulation_engine.simulate_order_fill(
             symbol=symbol,
             transaction_type="SELL",
             quantity=closed_qty,
-            nominal_price=exit_nominal_price
+            nominal_price=exit_nominal_price,
+            bid_price=bid_p,
+            is_estimated=is_est
         )
 
         exec_exit = fill_result["executed_price"]

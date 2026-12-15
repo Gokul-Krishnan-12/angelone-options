@@ -102,6 +102,65 @@ class TestStockOptionsGuards(unittest.TestCase):
         self.assertFalse(res["status"])
         self.assertIn("LIVE_ORDERS_ENABLED is OFF", res["message"])
 
+    def test_paper_agent_real_quotes_fresh_stale_missing(self):
+        import asyncio
+        import tempfile
+        import time
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        class MockMarketData:
+            def __init__(self, quote):
+                self._q = quote
+            def get_spot_ltp(self, sym):
+                return 1300.0
+            def get_option_quote(self, **kwargs):
+                return self._q
+
+        fixed_dt = datetime(2026, 12, 15, 11, 0, 0)  # Tuesday 11:00 IST (within 09:30-14:30)
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StockOptionsStorage(os.path.join(tmp, "so.db"))
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TESTING_MODE", None)
+                with patch("smartapi_trader.stock_options.validator.now_ist", return_value=fixed_dt), \
+                     patch("smartapi_trader.stock_options.validator.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.stock_options.validator.is_market_hours", return_value=True):
+                    # 1. Missing quote -> rejected
+                    ag_miss = StockOptionsPaperAgent(storage=storage, market_data=MockMarketData({}))
+                    ag_miss.status = "RUNNING"
+                    r_miss = asyncio.run(ag_miss.execute_simulated_trade(dict(self.base_candidate)))
+                    self.assertEqual(r_miss["status"], "rejected")
+
+                    # 2. Stale quote (>15s) -> rejected
+                    stale_q = {"ltp": 30.0, "best_bid": 29.9, "best_ask": 30.1, "timestamp": time.time() - 30.0}
+                    ag_stale = StockOptionsPaperAgent(storage=storage, market_data=MockMarketData(stale_q))
+                    ag_stale.status = "RUNNING"
+                    r_stale = asyncio.run(ag_stale.execute_simulated_trade(dict(self.base_candidate)))
+                    self.assertEqual(r_stale["status"], "rejected")
+                    self.assertIn("Stale quote", r_stale["reason"])
+
+                    # 3. Fresh quote -> fills at best_ask (30.1)
+                    fresh_q = {"ltp": 30.0, "best_bid": 29.9, "best_ask": 30.1, "timestamp": time.time() - 1.0}
+                    ag_fresh = StockOptionsPaperAgent(storage=storage, market_data=MockMarketData(fresh_q))
+                    ag_fresh.status = "RUNNING"
+                    r_fresh = asyncio.run(ag_fresh.execute_simulated_trade(dict(self.base_candidate)))
+                    self.assertEqual(r_fresh["status"], "success")
+                    self.assertEqual(r_fresh["fill"]["executed_price"], 30.1)
+
+                    # 4. Partial exit sells at best_bid (34.9)
+                    ag_fresh.market_data._q = {"ltp": 35.0, "best_bid": 34.9, "best_ask": 35.1, "timestamp": time.time() - 1.0}
+                    r_part = ag_fresh.partially_close_simulated_position(
+                        r_fresh["fill"]["symbol"], 250, 35.0, 30.2, 42.0, "Partial Target 1 Hit"
+                    )
+                    self.assertEqual(r_part["status"], "success")
+                    self.assertEqual(r_part["exit_price"], 34.9)
+
+                    # 5. Full exit sells at best_bid (39.8)
+                    ag_fresh.market_data._q = {"ltp": 40.0, "best_bid": 39.8, "best_ask": 40.2, "timestamp": time.time() - 1.0}
+                    r_full = ag_fresh.close_simulated_position(r_fresh["fill"]["symbol"], 40.0, "Target 2 Hit")
+                    self.assertEqual(r_full["status"], "success")
+                    self.assertEqual(r_full["exit_price"], 39.8)
+
 
 if __name__ == "__main__":
     unittest.main()
