@@ -13,7 +13,6 @@ import SystemWorkflow from './pages/SystemWorkflow';
 import OvernightAiPlanner from './pages/OvernightAiPlanner';
 import StockOptionsTrading from './pages/StockOptionsTrading';
 import StockOptionsPaperTrading from './pages/StockOptionsPaperTrading';
-import InstitutionalSwing from './pages/InstitutionalSwing';
 import ApiKeysModal from './components/ApiKeysModal';
 
 import { PanicModal } from './components/Modals';
@@ -617,10 +616,6 @@ export default function App() {
             <Route
               path="/stock-options-paper-trading"
               element={<StockOptionsPaperTrading />}
-            />
-            <Route
-              path="/institutional-swing"
-              element={<InstitutionalSwing />}
             />
             <Route
               path="/paper"

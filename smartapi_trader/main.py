@@ -81,6 +81,8 @@ class TradingOrchestrator:
             symbols_config=self.symbols,
             auth_manager=self.auth_manager
         )
+        # Stock Options Only mode: disable Index Options strategy execution
+        self.strategy.is_active = False
         self.risk_manager = RiskManager(
             event_bus=self.event_bus,
             state_manager=self.state_mgr,
