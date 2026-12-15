@@ -19,6 +19,7 @@ from smartapi_trader.collectors.corp_announcements import CorporateAnnouncements
 from smartapi_trader.strategies.equity_swing_v1 import EquitySwingStrategy
 from smartapi_trader.strategy.walk_forward_backtester import WalkForwardBacktester
 from smartapi_trader.ai.structured_gemini import GeminiSetupDecision, build_gemini_structured_config
+from smartapi_trader.ai.ai_filter_layer import AIFilterLayer
 
 
 class TestInstitutionalPlatformV2(unittest.TestCase):
@@ -148,6 +149,33 @@ class TestInstitutionalPlatformV2(unittest.TestCase):
             invalidation={"price_level": 1285.0, "condition_text": "15m close < 1285", "max_hold_minutes": 90}
         )
         self.assertEqual(dec.decision, "APPROVE")
+
+    def test_ai_filter_layer_and_ab_tracking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = InstitutionalIntelStorage(os.path.join(tmp, "intel.db"))
+            flt = AIFilterLayer(storage=db)
+            top15 = [{"symbol": f"STK{i}", "evening_score": 70} for i in range(8)]
+            raw_out = {
+                "items": [
+                    {"symbol": f"STK{i}", "decision": "PASS", "rank": i + 1, "news_check": "clear", "contradiction_check": "none", "bear_case_summary": "risk", "reasons_citing_fields": ["evening_score=70"]}
+                    for i in range(7)
+                ] + [
+                    {"symbol": "INVENTED_STOCK", "decision": "PASS", "rank": 1, "news_check": "clear", "contradiction_check": "none", "bear_case_summary": "risk", "reasons_citing_fields": []}
+                ]
+            }
+            res = flt.apply_filter_output(top15, raw_out)
+            self.assertEqual(len(res["passed"]), 5)  # Max 5 PASS
+            self.assertNotIn("INVENTED_STOCK", [x["symbol"] for x in res["passed"]])
+
+            # Invalid/timeout -> 0 PASS
+            fail = flt.apply_filter_output(top15, None)
+            self.assertEqual(len(fail["passed"]), 0)
+
+            db.record_ab_paper_trade("T1", "RULES_ONLY", "STK0", -500.0, -1.0, was_rejected_by_ai=True)
+            db.record_ab_paper_trade("T2", "RULES_PLUS_AI", "STK1", 1000.0, 2.0, was_rejected_by_ai=False)
+            ab = db.get_ai_ab_comparison()
+            self.assertEqual(ab["RULES_ONLY"]["net_pnl"], -500.0)
+            self.assertEqual(ab["RULES_PLUS_AI"]["net_pnl"], 1000.0)
 
 
 if __name__ == "__main__":

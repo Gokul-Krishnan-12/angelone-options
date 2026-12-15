@@ -108,6 +108,27 @@ class InstitutionalIntelStorage:
                     outcome_status TEXT DEFAULT 'PENDING'
                 );
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ai_filter_decisions (
+                    decision_id TEXT PRIMARY KEY,
+                    timestamp_ist TEXT NOT NULL,
+                    prompt_version TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_json TEXT NOT NULL,
+                    output_json TEXT NOT NULL
+                );
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ab_paper_trades (
+                    trade_id TEXT PRIMARY KEY,
+                    portfolio_type TEXT NOT NULL, -- 'RULES_ONLY' or 'RULES_PLUS_AI'
+                    symbol TEXT NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    net_r REAL NOT NULL,
+                    was_rejected_by_ai INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+            """)
 
     def save_participant_oi(self, rows: List[Dict[str, Any]]):
         if not rows:
@@ -242,4 +263,29 @@ class InstitutionalIntelStorage:
                     "avg_signed_ret_60m_pct": round(sum(rets) / len(rets), 3)
                 }
         return summary
+
+    def save_ai_filter_decision(self, decision_id: str, timestamp_ist: str, prompt_version: str, model: str, input_json: str, output_json: str):
+        with self._get_connection() as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO ai_filter_decisions (decision_id, timestamp_ist, prompt_version, model, input_json, output_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (decision_id, timestamp_ist, prompt_version, model, input_json, output_json))
+
+    def record_ab_paper_trade(self, trade_id: str, portfolio_type: str, symbol: str, net_pnl: float, net_r: float, was_rejected_by_ai: bool = False, created_at: str = ""):
+        with self._get_connection() as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO ab_paper_trades (trade_id, portfolio_type, symbol, net_pnl, net_r, was_rejected_by_ai, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (trade_id, portfolio_type, symbol.upper(), float(net_pnl), float(net_r), 1 if was_rejected_by_ai else 0, created_at))
+
+    def get_ai_ab_comparison(self) -> Dict[str, Any]:
+        """Compares RULES_ONLY vs RULES_PLUS_AI expectancy after costs."""
+        res: Dict[str, Any] = {}
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            for ptype in ("RULES_ONLY", "RULES_PLUS_AI"):
+                cur.execute("SELECT COUNT(*), COALESCE(SUM(net_pnl), 0), COALESCE(AVG(net_r), 0) FROM ab_paper_trades WHERE portfolio_type = ?", (ptype,))
+                cnt, tot_pnl, avg_r = cur.fetchone()
+                res[ptype] = {"trades": int(cnt), "net_pnl": round(float(tot_pnl), 2), "avg_net_r": round(float(avg_r), 3)}
+        return res
 
