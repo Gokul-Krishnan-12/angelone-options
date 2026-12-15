@@ -310,8 +310,8 @@ class StockOptionsStorage:
             now = datetime.now().isoformat()
             conn.execute("""
                 INSERT OR REPLACE INTO stock_options_positions
-                (symbol, underlying, option_type, strike, expiry, quantity, lot_size, lots, entry_price, current_ltp, unrealized_pnl, realized_pnl, stop_loss, target_1, token, invalidation_level, is_open, is_paper, execution_mode, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (symbol, underlying, option_type, strike, expiry, quantity, lot_size, lots, entry_price, current_ltp, unrealized_pnl, realized_pnl, stop_loss, target_1, token, invalidation_level, position_id, initial_stop_loss, initial_risk, is_estimated, is_open, is_paper, execution_mode, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 pos["symbol"],
                 pos.get("underlying", ""),
@@ -329,6 +329,10 @@ class StockOptionsStorage:
                 float(pos.get("target_1", 0.0)),
                 str(pos.get("token", "")),
                 float(pos.get("invalidation_level", 0.0) or 0.0),
+                str(pos.get("position_id", "")),
+                float(pos.get("initial_stop_loss") or pos.get("stop_loss") or 0.0),
+                float(pos.get("initial_risk") or 0.0),
+                1 if pos.get("is_estimated") else 0,
                 1 if pos.get("is_open", True) else 0,
                 1 if pos.get("is_paper", False) else 0,
                 pos.get("execution_mode", "PAPER"),

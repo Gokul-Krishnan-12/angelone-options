@@ -370,7 +370,9 @@ class TestStockOptionsGuards(unittest.TestCase):
                 "option_type": "CE", "strike": 1300.0, "expiry": "29DEC2026",
                 "quantity": 500, "lot_size": 500, "lots": 1,
                 "entry_price": 30.0, "current_ltp": 30.0,
-                "stop_loss": 26.0, "target_1": 38.0, "target_2": 45.0,
+                "stop_loss": 26.0, "initial_stop_loss": 26.0, "initial_risk": 2050.0,
+                "position_id": "POS_TEST_001", "is_estimated": 0,
+                "target_1": 38.0, "target_2": 45.0,
                 "token": "12345", "is_paper": 1, "execution_mode": "PAPER"
             })
             st1.partially_close_position("RELIANCE29DEC261300CE", True, 250, 35.0, 30.2, 45.0, "Partial T1")
@@ -382,6 +384,13 @@ class TestStockOptionsGuards(unittest.TestCase):
             st2.close_position("RELIANCE29DEC261300CE", True, 39.0, "Target 2")
             trades = st2.get_trades(is_paper=True)
             self.assertEqual(len(trades), 2)
+            print("PERSISTENCE_TRADE_ROWS:", [
+                {"position_id": t.get("position_id"), "initial_stop_loss": t.get("initial_stop_loss"), "initial_risk": t.get("initial_risk"), "is_estimated": t.get("is_estimated")}
+                for t in trades
+            ])
+            self.assertEqual(pos_after.get("position_id"), "POS_TEST_001")
+            self.assertEqual(pos_after.get("initial_stop_loss"), 26.0)
+            self.assertGreater(pos_after.get("initial_risk", 0.0), 0.0)
 
 
 if __name__ == "__main__":
