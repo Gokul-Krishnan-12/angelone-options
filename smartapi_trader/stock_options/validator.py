@@ -110,6 +110,45 @@ class StockOptionsValidator:
             return 0
         return int(max_risk_rs // one_lot_risk)
 
+    @staticmethod
+    def check_entry_confirmation(
+        bias: str,
+        trigger_price: float,
+        candle_5m_close: float,
+        volume_5m: float,
+        same_time_avg_volume: float,
+        fut_oi_delta: float,
+        atr: float,
+    ) -> Tuple[bool, str]:
+        """
+        Phase 2 Entry Confirmation:
+        1. 5m candle closes beyond the trigger
+        2. Volume >= 1.5x same-time average
+        3. Futures OI supports the direction (>0 for BULLISH/BEARISH build-up)
+        4. Price is no more than 0.5 ATR past the trigger
+        """
+        if trigger_price <= 0 or atr <= 0 or same_time_avg_volume <= 0:
+            return False, "Missing/invalid trigger, ATR, or same-time volume baseline."
+        if volume_5m < 1.5 * same_time_avg_volume:
+            return False, f"Volume {volume_5m:.0f} < 1.5x same-time avg ({1.5 * same_time_avg_volume:.0f})."
+        if fut_oi_delta <= 0:
+            return False, f"Futures OI delta ({fut_oi_delta}) does not support directional build-up."
+
+        b = bias.upper()
+        if b == "BULLISH":
+            if candle_5m_close <= trigger_price:
+                return False, f"5m close {candle_5m_close:.2f} <= trigger {trigger_price:.2f}."
+            if (candle_5m_close - trigger_price) > (0.5 * atr):
+                return False, f"Chased too far: {candle_5m_close - trigger_price:.2f} > 0.5 ATR ({0.5 * atr:.2f})."
+        elif b == "BEARISH":
+            if candle_5m_close >= trigger_price:
+                return False, f"5m close {candle_5m_close:.2f} >= trigger {trigger_price:.2f}."
+            if (trigger_price - candle_5m_close) > (0.5 * atr):
+                return False, f"Chased too far: {trigger_price - candle_5m_close:.2f} > 0.5 ATR ({0.5 * atr:.2f})."
+        else:
+            return False, f"Unsupported bias: {bias}"
+        return True, "Entry confirmed"
+
     def validate_candidate_for_execution(
         self,
         candidate: Dict[str, Any],

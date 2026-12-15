@@ -465,6 +465,20 @@ class TestStockOptionsGuards(unittest.TestCase):
             self.assertEqual(bars[0]["ltp"], 30.0)
             self.assertEqual(bars[1]["is_gap"], 1)
 
+    def test_phase2_entry_confirmation(self):
+        # Valid BULLISH: 5m close > trigger, vol >= 1.5x, fut_oi_delta > 0, within 0.5 ATR
+        ok, _ = self.validator.check_entry_confirmation("BULLISH", 1300.0, 1302.0, 1600.0, 1000.0, 5000.0, 8.0)
+        self.assertTrue(ok)
+        # Volume < 1.5x -> reject
+        ok_vol, _ = self.validator.check_entry_confirmation("BULLISH", 1300.0, 1302.0, 1200.0, 1000.0, 5000.0, 8.0)
+        self.assertFalse(ok_vol)
+        # > 0.5 ATR past trigger -> reject
+        ok_atr, _ = self.validator.check_entry_confirmation("BULLISH", 1300.0, 1306.0, 1600.0, 1000.0, 5000.0, 8.0)
+        self.assertFalse(ok_atr)
+        # Futures OI <= 0 -> reject
+        ok_oi, _ = self.validator.check_entry_confirmation("BULLISH", 1300.0, 1302.0, 1600.0, 1000.0, -100.0, 8.0)
+        self.assertFalse(ok_oi)
+
 
 if __name__ == "__main__":
     unittest.main()
