@@ -161,6 +161,82 @@ class TestStockOptionsGuards(unittest.TestCase):
                     self.assertEqual(r_full["status"], "success")
                     self.assertEqual(r_full["exit_price"], 39.8)
 
+    def test_monitor_market_hours_and_fresh_quote_gating(self):
+        import asyncio
+        import tempfile
+        import time
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        class MockMD:
+            def __init__(self, q):
+                self._q = q
+            def get_spot_ltp(self, sym):
+                return 1300.0
+            def get_option_quote(self, **kwargs):
+                return self._q
+
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StockOptionsStorage(os.path.join(tmp, "so.db"))
+            storage.save_position({
+                "symbol": "RELIANCE29DEC261280PE", "underlying": "RELIANCE",
+                "option_type": "PE", "strike": 1280.0, "expiry": "29DEC2026",
+                "quantity": 500, "lot_size": 500, "lots": 1,
+                "entry_price": 25.94, "current_ltp": 25.94,
+                "stop_loss": 22.0, "target_1": 35.0, "target_2": 42.0,
+                "token": "12345", "is_paper": 1, "execution_mode": "PAPER"
+            })
+            ag = StockOptionsPaperAgent(storage=storage, market_data=MockMD({"ltp": 31.0, "best_bid": 30.8, "best_ask": 31.2, "timestamp": time.time()}))
+
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TESTING_MODE", None)
+
+                # 1. 09:05 pre-open RELIANCE case: must NOT move SL to breakeven
+                pre_dt = datetime(2026, 12, 11, 9, 5, 0)
+                with patch("smartapi_trader.utils.tz.now_ist", return_value=pre_dt), \
+                     patch("smartapi_trader.utils.tz.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.utils.tz.is_market_hours", return_value=False):
+                    asyncio.run(ag.update_open_positions_ltp())
+                    pos = storage.get_positions(is_paper=True, open_only=True)[0]
+                    self.assertEqual(pos["stop_loss"], 22.0)
+
+                # 2. Holiday: must NOT move SL or exit
+                hol_dt = datetime(2026, 12, 25, 11, 0, 0)
+                with patch("smartapi_trader.utils.tz.now_ist", return_value=hol_dt), \
+                     patch("smartapi_trader.utils.tz.is_trading_day", return_value=False), \
+                     patch("smartapi_trader.utils.tz.is_market_hours", return_value=True):
+                    asyncio.run(ag.update_open_positions_ltp())
+                    pos = storage.get_positions(is_paper=True, open_only=True)[0]
+                    self.assertEqual(pos["stop_loss"], 22.0)
+
+                # 3. Stale at 11:00: keeps position open
+                mkt_dt = datetime(2026, 12, 15, 11, 0, 0)
+                ag.market_data._q = {"ltp": 10.0, "best_bid": 9.9, "best_ask": 10.1, "timestamp": time.time() - 30.0}
+                with patch("smartapi_trader.utils.tz.now_ist", return_value=mkt_dt), \
+                     patch("smartapi_trader.utils.tz.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.utils.tz.is_market_hours", return_value=True):
+                    asyncio.run(ag.update_open_positions_ltp())
+                    self.assertEqual(len(storage.get_positions(is_paper=True, open_only=True)), 1)
+
+                # 4. Fresh at 11:00: triggers breakeven (+1.2R)
+                ag.market_data._q = {"ltp": 31.0, "best_bid": 30.8, "best_ask": 31.2, "timestamp": time.time() - 1.0}
+                with patch("smartapi_trader.utils.tz.now_ist", return_value=mkt_dt), \
+                     patch("smartapi_trader.utils.tz.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.utils.tz.is_market_hours", return_value=True):
+                    asyncio.run(ag.update_open_positions_ltp())
+                    pos = storage.get_positions(is_paper=True, open_only=True)[0]
+                    self.assertGreater(pos["stop_loss"], 25.94)
+
+                # 5. Stale at 15:15: EOD closes with estimated penalty
+                eod_dt = datetime(2026, 12, 15, 15, 15, 0)
+                ag.market_data._q = {"ltp": 31.0, "best_bid": 0.0, "best_ask": 0.0, "timestamp": time.time() - 30.0}
+                with patch("smartapi_trader.utils.tz.now_ist", return_value=eod_dt), \
+                     patch("smartapi_trader.utils.tz.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.utils.tz.is_market_hours", return_value=True):
+                    r_eod = ag.close_simulated_position("RELIANCE29DEC261280PE", 31.0, "EOD Auto Square-off (15:15 IST)")
+                    self.assertEqual(r_eod["status"], "success")
+                    self.assertEqual(r_eod["exit_price"], round(31.0 * 0.99, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

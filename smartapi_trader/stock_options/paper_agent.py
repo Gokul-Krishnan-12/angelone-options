@@ -384,9 +384,14 @@ class StockOptionsPaperAgent:
             return []
 
         from datetime import time as dt_time
-        cur_ist = datetime.now()
+        from smartapi_trader.utils.tz import now_ist, is_trading_day, is_market_hours
+        cur_ist = now_ist()
         is_testing = (os.environ.get("TESTING_MODE") == "1")
+        if not is_testing and (not is_trading_day(cur_ist) or not is_market_hours(cur_ist)):
+            return positions
         is_eod_time = (not is_testing and dt_time(15, 15) <= cur_ist.time() <= dt_time(15, 30))
+        if not hasattr(self, "_stale_alerted_symbols"):
+            self._stale_alerted_symbols = set()
 
         updated_list = []
         for pos in positions:
@@ -413,11 +418,20 @@ class StockOptionsPaperAgent:
                             except Exception:
                                 pass
 
-                    is_synthetic = not (tok and str(tok).isdigit())
-                    current_ltp = self.market_data.get_option_ltp(
-                        symbol=sym,
-                        underlying=underlying,
-                        token=tok,
+                    if hasattr(self.market_data, "get_option_quote"):
+                        q = self.market_data.get_option_quote(
+                            symbol=sym, underlying=underlying, token=tok, strike=strike, option_type=opt_type
+                        )
+                        if isinstance(q, dict) and q.get("timestamp") is not None:
+                            age = max(0.0, time.time() - float(q["timestamp"]))
+                            if age <= 15.0 and float(q.get("ltp", 0) or 0) > 0:
+                                current_ltp = float(q["ltp"])
+                    else:
+                        is_synthetic = not (tok and str(tok).isdigit())
+                        current_ltp = self.market_data.get_option_ltp(
+                            symbol=sym,
+                            underlying=underlying,
+                            token=tok,
                         strike=strike,
                         option_type=opt_type,
                         allow_modeled=is_synthetic
