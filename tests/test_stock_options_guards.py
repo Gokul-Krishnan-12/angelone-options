@@ -90,6 +90,18 @@ class TestStockOptionsGuards(unittest.TestCase):
         # 1 lot of 100 * ₹2 risk = ₹200 <= ₹500 -> 2 lots
         self.assertEqual(self.validator.compute_position_lots(100000.0, 2.0, 100, risk_pct=0.005), 2)
 
+    def test_live_orders_blocked_by_default(self):
+        import asyncio
+        from smartapi_trader.core.event_bus import EventBus
+        from smartapi_trader.core.state_manager import StateManager
+        from smartapi_trader.execution.live_smartapi import LiveSmartAPIExecutionEngine
+        bus = EventBus()
+        sm = StateManager(bus)
+        eng = LiveSmartAPIExecutionEngine(bus, sm, {})
+        res = asyncio.run(eng.submit_order({"symbol": "RELIANCE", "token": "123"}))
+        self.assertFalse(res["status"])
+        self.assertIn("LIVE_ORDERS_ENABLED is OFF", res["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

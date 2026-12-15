@@ -1,5 +1,8 @@
+import os
 import asyncio
 import time
+
+LIVE_ORDERS_ENABLED = os.environ.get("LIVE_ORDERS_ENABLED", "0") == "1"
 import aiohttp
 from typing import Dict, Any, Optional, List
 from smartapi_trader.execution.base_engine import ExecutionEngine
@@ -101,6 +104,9 @@ class LiveSmartAPIExecutionEngine(ExecutionEngine):
 
     async def submit_order(self, order_params: Dict[str, Any]) -> Dict[str, Any]:
         """Routes order to Angel One /rest/secure/angelbroking/order/v1/placeOrder."""
+        if not LIVE_ORDERS_ENABLED and os.environ.get("LIVE_ORDERS_ENABLED", "0") != "1":
+            logger.warning("[LIVE_SMARTAPI] Order blocked: LIVE_ORDERS_ENABLED is OFF.")
+            return {"status": False, "message": "LIVE_ORDERS_ENABLED is OFF"}
         await self.rate_limiter.acquire()
         session = await self._get_session()
         
