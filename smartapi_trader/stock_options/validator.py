@@ -94,6 +94,22 @@ class StockOptionsValidator:
         self.storage = storage
         self.market_data = market_data
 
+    @staticmethod
+    def compute_position_lots(
+        capital: float,
+        risk_per_unit: float,
+        lot_size: int,
+        risk_pct: float = 0.005
+    ) -> int:
+        """Sizes by 0.5% equity risk; returns 0 (skip) if even 1 lot exceeds max risk."""
+        if capital <= 0 or risk_per_unit <= 0 or lot_size <= 0:
+            return 0
+        max_risk_rs = capital * risk_pct
+        one_lot_risk = risk_per_unit * lot_size
+        if one_lot_risk > max_risk_rs:
+            return 0
+        return int(max_risk_rs // one_lot_risk)
+
     def validate_candidate_for_execution(
         self,
         candidate: Dict[str, Any],

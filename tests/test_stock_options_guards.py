@@ -84,6 +84,12 @@ class TestStockOptionsGuards(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Invalid bid/ask", reason)
 
+    def test_0_5_pct_risk_sizing_skips_oversized_lot(self):
+        # Capital 100,000 -> 0.5% max risk = ₹500. 1 lot of 500 * ₹2 risk = ₹1,000 > ₹500 -> skip (0)
+        self.assertEqual(self.validator.compute_position_lots(100000.0, 2.0, 500, risk_pct=0.005), 0)
+        # 1 lot of 100 * ₹2 risk = ₹200 <= ₹500 -> 2 lots
+        self.assertEqual(self.validator.compute_position_lots(100000.0, 2.0, 100, risk_pct=0.005), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
