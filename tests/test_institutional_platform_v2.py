@@ -46,21 +46,27 @@ class TestInstitutionalPlatformV2(unittest.TestCase):
         self.assertGreater(res["vpin"], 0.0)
         self.assertGreater(res["l2_touch_imbalance"], 0.0)
 
-        vetoed = InstitutionalFootprintScorer.score(
-            fut_quadrant="LONG_BUILDUP", fut_oi_delta_z=2.0, cvd_zscore=2.0,
-            vpin=0.6, l2_touch_imbalance=0.5, above_vwap=True,
-            rs_vs_nifty_pct=1.0, data_integrity_ok=False
+        ev = InstitutionalFootprintScorer.score_evening(
+            price_change_pct=2.1, delivery_pct=58.0, delivery_qty_ratio_20d=1.8,
+            fut_quadrant="LONG_BUILDUP", bulk_block_net_side="BUY",
+            option_oi_shift_bias="BULLISH", close_above_vwap_and_avwap=True, high_volume_day=True
         )
-        self.assertEqual(vetoed["ifs_score"], 0.0)
-        self.assertIn("VETO_DATA_INTEGRITY_FAILED", vetoed["evidence_tags"])
+        self.assertEqual(ev["evening_bull_score"], 90.0)
+        self.assertEqual(ev["evening_bear_score"], 0.0)
+        self.assertTrue(ev["shortlisted"])
 
-        bull = InstitutionalFootprintScorer.score(
-            fut_quadrant="LONG_BUILDUP", fut_oi_delta_z=1.5, cvd_zscore=1.8,
-            vpin=0.5, l2_touch_imbalance=0.4, above_vwap=True,
-            rs_vs_nifty_pct=0.8, eod_delivery_accum=True, data_integrity_ok=True
+        vetoed = InstitutionalFootprintScorer.evaluate_entry(
+            ev, live_fut_vol_spike=True, live_fut_oi_aligned=True,
+            cvd_zscore=1.5, l2_book_imbalance=0.3, data_integrity_ok=False
         )
-        self.assertGreater(bull["ifs_score"], 50.0)
-        self.assertIn("CONFIRMED_EOD_DELIVERY_ACCUM", bull["confirmed_exchange_tags"])
+        self.assertFalse(vetoed["entry_allowed"])
+
+        allowed = InstitutionalFootprintScorer.evaluate_entry(
+            ev, live_fut_vol_spike=True, live_fut_oi_aligned=True,
+            cvd_zscore=1.5, l2_book_imbalance=0.3, market_bias="BULLISH", data_integrity_ok=True
+        )
+        self.assertTrue(allowed["entry_allowed"])
+        self.assertEqual(allowed["total_score"], 100.0)
 
     def test_oi_quadrant_and_regime(self):
         self.assertEqual(OIAnalyticsEngine.classify_futures_oi_quadrant(10.0, 5000), "LONG_BUILDUP")
