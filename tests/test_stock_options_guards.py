@@ -375,7 +375,7 @@ class TestStockOptionsGuards(unittest.TestCase):
                 "target_1": 38.0, "target_2": 45.0,
                 "token": "12345", "is_paper": 1, "execution_mode": "PAPER"
             })
-            st1.partially_close_position("RELIANCE29DEC261300CE", True, 250, 35.0, 30.2, 45.0, "Partial T1")
+            st1.partially_close_position("RELIANCE29DEC261300CE", True, 250, 35.0, 30.2, 45.0, "Partial T1", is_estimated=True)
             # Simulate restart with fresh StockOptionsStorage instance
             st2 = StockOptionsStorage(db_path)
             pos_after = st2.get_positions(is_paper=True, open_only=True)[0]
@@ -388,6 +388,11 @@ class TestStockOptionsGuards(unittest.TestCase):
                 {"position_id": t.get("position_id"), "initial_stop_loss": t.get("initial_stop_loss"), "initial_risk": t.get("initial_risk"), "is_estimated": t.get("is_estimated")}
                 for t in trades
             ])
+            for t in trades:
+                self.assertEqual(t.get("position_id"), "POS_TEST_001")
+                self.assertEqual(t.get("initial_stop_loss"), 26.0)
+                self.assertEqual(t.get("initial_risk"), 2050.0)
+                self.assertEqual(t.get("is_estimated"), 1)
             self.assertEqual(pos_after.get("position_id"), "POS_TEST_001")
             self.assertEqual(pos_after.get("initial_stop_loss"), 26.0)
             self.assertGreater(pos_after.get("initial_risk", 0.0), 0.0)

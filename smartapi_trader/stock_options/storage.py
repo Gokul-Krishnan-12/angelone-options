@@ -408,10 +408,11 @@ class StockOptionsStorage:
 
             # 2. Record completed trade
             trade_id = f"TR_STK_{int(datetime.now().timestamp() * 1000)}"
+            est_flag = 1 if (is_estimated or int(pos.get("is_estimated") or 0) == 1) else 0
             conn.execute("""
                 INSERT INTO stock_options_trades
-                (trade_id, symbol, underlying, option_type, strike, quantity, entry_price, exit_price, gross_pnl, charges, net_pnl, entry_time, exit_time, exit_reason, is_paper, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (trade_id, symbol, underlying, option_type, strike, quantity, entry_price, exit_price, gross_pnl, charges, net_pnl, entry_time, exit_time, exit_reason, is_paper, created_at, position_id, initial_stop_loss, initial_risk, is_estimated)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 trade_id,
                 pos["symbol"],
@@ -428,7 +429,11 @@ class StockOptionsStorage:
                 now,
                 exit_reason,
                 1 if is_paper else 0,
-                now
+                now,
+                pos.get("position_id", ""),
+                float(pos.get("initial_stop_loss") or 0.0),
+                float(pos.get("initial_risk") or 0.0),
+                est_flag
             ))
 
     def partially_close_position(
@@ -439,7 +444,8 @@ class StockOptionsStorage:
         exit_price: float,
         new_sl: float,
         new_target: float,
-        exit_reason: str = "Partial Target 1 Hit"
+        exit_reason: str = "Partial Target 1 Hit",
+        is_estimated: bool = False
     ) -> Dict[str, Any]:
         """
         Partially exits a position (e.g. 50% lots at Target 1), updates remaining quantity,
@@ -498,10 +504,13 @@ class StockOptionsStorage:
                 """, (exit_price, gross_pnl, now, symbol, 1 if is_paper else 0))
 
             trade_id = f"TR_STK_T1_{int(datetime.now().timestamp() * 1000)}"
+            est_flag = 1 if (is_estimated or int(pos.get("is_estimated") or 0) == 1) else 0
+            if est_flag == 1:
+                conn.execute("UPDATE stock_options_positions SET is_estimated = 1 WHERE symbol = ? AND is_paper = ?", (symbol, 1 if is_paper else 0))
             conn.execute("""
                 INSERT INTO stock_options_trades
-                (trade_id, symbol, underlying, option_type, strike, quantity, entry_price, exit_price, gross_pnl, charges, net_pnl, entry_time, exit_time, exit_reason, is_paper, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (trade_id, symbol, underlying, option_type, strike, quantity, entry_price, exit_price, gross_pnl, charges, net_pnl, entry_time, exit_time, exit_reason, is_paper, created_at, position_id, initial_stop_loss, initial_risk, is_estimated)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 trade_id,
                 pos["symbol"],
@@ -518,7 +527,11 @@ class StockOptionsStorage:
                 now,
                 exit_reason,
                 1 if is_paper else 0,
-                now
+                now,
+                pos.get("position_id", ""),
+                float(pos.get("initial_stop_loss") or 0.0),
+                float(pos.get("initial_risk") or 0.0),
+                est_flag
             ))
 
             return {
