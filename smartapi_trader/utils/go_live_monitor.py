@@ -113,3 +113,31 @@ class GoLiveReadinessMonitor:
             "alert": alert,
             "daily_message": daily_msg,
         }
+
+    def send_telegram_report(self, notifier: Any, **eval_kwargs) -> Dict[str, Any]:
+        """Evaluates readiness and dispatches daily summary + alert via TelegramNotifier."""
+        res = self.evaluate(**eval_kwargs)
+        if notifier and hasattr(notifier, "send_message"):
+            msg = res.get("daily_message", "")
+            if res.get("alert"):
+                msg = f"{msg}\n\n🚨 <b>{res['alert']}</b>"
+            if msg:
+                notifier.send_message(msg)
+        return res
+
+    async def run_1600_ist_loop(self, notifier: Any):
+        """Runs once daily at 16:00 IST on trading days."""
+        import asyncio
+        from smartapi_trader.utils.tz import now_ist, is_trading_day
+        last_sent_date = ""
+        while True:
+            try:
+                now = now_ist()
+                today = now.strftime("%Y-%m-%d")
+                if is_trading_day(now) and now.hour == 16 and now.minute == 0 and last_sent_date != today:
+                    last_sent_date = today
+                    self.send_telegram_report(notifier)
+            except Exception:
+                pass
+            await asyncio.sleep(30)
+

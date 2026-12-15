@@ -525,6 +525,9 @@ class TradingOrchestrator:
                 self.telegram_bot.start()
             self._eod_task = asyncio.create_task(self._eod_monitor_loop())
             self._watchdog_task = asyncio.create_task(self._market_health_watchdog_loop())
+            from smartapi_trader.utils.go_live_monitor import GoLiveReadinessMonitor
+            self.go_live_monitor = GoLiveReadinessMonitor()
+            self._readiness_task = asyncio.create_task(self.go_live_monitor.run_1600_ist_loop(self.notifier))
         # Start Stock Options Autonomous Monitor and Scanner
         self.stock_paper_agent.start()
         auto_start_scanner = self.settings.get("stock_options", {}).get("auto_start_scanner", True)
