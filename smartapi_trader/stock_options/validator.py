@@ -5,6 +5,7 @@ Validates session timing, underlying spot, contract liquidity, spreads, gaps, an
 Also evaluates conditional entry triggers and structural invalidation boundaries.
 """
 
+import os
 from typing import Dict, Any, Tuple, Optional, List
 from smartapi_trader.utils.tz import now_ist, is_market_hours, is_trading_day
 from smartapi_trader.stock_options.universe import StockUniverseManager, NSE_FO_STOCKS, is_high_beta_stock
@@ -117,11 +118,18 @@ class StockOptionsValidator:
                 return False, f"Rejection: Today ({now.strftime('%Y-%m-%d')}) is not an active NSE trading day.", {}
             if not is_market_hours(now):
                 return False, f"Rejection: Outside NSE market trading hours (Current IST: {now.strftime('%H:%M:%S')}).", {}
+            cur_hm = (now.hour, now.minute)
+            if cur_hm < (9, 30) or cur_hm >= (14, 30):
+                return False, f"Rejection: New entries allowed only 09:30-14:30 IST (Current: {now.strftime('%H:%M')}).", {}
 
         # Stale quote guard (> 15 seconds old)
         quote_age_sec = float(candidate.get("quote_age_sec", 0.0) or 0.0)
         if quote_age_sec > 15.0:
             return False, f"Rejection: Stale quote ({quote_age_sec:.1f}s > 15s).", {}
+
+        # Valid bid/ask quote guard for entries
+        if bid_price <= 0 or ask_price <= 0 or ask_price < bid_price:
+            return False, f"Rejection: Invalid bid/ask quote (bid={bid_price}, ask={ask_price}).", {}
 
         # 2. Stock Universe Eligibility
         if sym not in NSE_FO_STOCKS:
