@@ -434,6 +434,37 @@ class TestStockOptionsGuards(unittest.TestCase):
             self.assertEqual(r2["status"], "success")
             self.assertEqual(len(storage.get_positions(is_paper=True, open_only=True)), 2)
 
+            # After 14:30 -> rejected
+            late_dt = datetime(2026, 12, 15, 14, 35, 0)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TESTING_MODE", None)
+                with patch("smartapi_trader.stock_options.validator.now_ist", return_value=late_dt), \
+                     patch("smartapi_trader.stock_options.validator.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.stock_options.validator.is_market_hours", return_value=True):
+                    r_late = asyncio.run(ag.execute_simulated_trade(dict(self.base_candidate), force_immediate=True))
+                    self.assertEqual(r_late["status"], "rejected")
+
+    def test_1m_option_bar_recording_and_restart_dedup(self):
+        import tempfile
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "so.db")
+            st1 = StockOptionsStorage(db_path)
+            ag1 = StockOptionsPaperAgent(storage=st1)
+            q = {"best_bid": 29.9, "best_ask": 30.1, "ltp": 30.0, "volume": 1200, "oi": 50000}
+            ag1.record_1m_bar_for_symbol("RELIANCE29DEC261300CE", "2026-12-15 11:00", q)
+            ag1.record_1m_bar_for_symbol("RELIANCE29DEC261300CE", "2026-12-15 11:01", None)  # Gap
+            # Restart & duplicate minute
+            st2 = StockOptionsStorage(db_path)
+            ag2 = StockOptionsPaperAgent(storage=st2)
+            ag2.record_1m_bar_for_symbol("RELIANCE29DEC261300CE", "2026-12-15 11:00", q)
+            bars = st2.get_option_bars_1m("RELIANCE29DEC261300CE")
+            self.assertEqual(len(bars), 2)
+            self.assertEqual(bars[0]["ltp"], 30.0)
+            self.assertEqual(bars[1]["is_gap"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

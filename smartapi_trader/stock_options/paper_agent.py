@@ -978,6 +978,22 @@ class StockOptionsPaperAgent:
         logger.warning(f"[PAPER_AGENT] EOD estimated exit for {target.get('symbol')} @ ₹{penalized} (conservative penalty).")
         return penalized, True, False
 
+    def record_1m_bar_for_symbol(self, symbol: str, bar_minute: str, quote: Optional[Dict[str, Any]] = None):
+        """Records 1m option bar (or logs gap without inventing prices), deduplicated by bar_minute."""
+        if not quote or float(quote.get("ltp", 0) or 0) <= 0:
+            self.storage.save_option_bar_1m(symbol=symbol, bar_minute=bar_minute, is_gap=True)
+            return
+        self.storage.save_option_bar_1m(
+            symbol=symbol,
+            bar_minute=bar_minute,
+            bid=float(quote.get("best_bid", 0) or 0),
+            ask=float(quote.get("best_ask", 0) or 0),
+            ltp=float(quote.get("ltp", 0) or 0),
+            volume=int(quote.get("volume", 0) or 0),
+            oi=int(quote.get("oi", 0) or 0),
+            is_gap=False,
+        )
+
     def close_simulated_position(self, symbol: str, exit_nominal_price: float, reason: str = "Manual Exit"):
         """Simulates exit at real best_bid and records completed paper trade."""
         positions = self.storage.get_positions(is_paper=True, open_only=True)

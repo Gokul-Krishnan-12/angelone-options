@@ -192,6 +192,19 @@ class StockOptionsStorage:
                     conn.execute(f"ALTER TABLE stock_options_positions ADD COLUMN {col_def};")
                 except Exception:
                     pass
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS option_bars_1m (
+                    symbol TEXT NOT NULL,
+                    bar_minute TEXT NOT NULL,
+                    bid REAL DEFAULT 0.0,
+                    ask REAL DEFAULT 0.0,
+                    ltp REAL DEFAULT 0.0,
+                    volume INTEGER DEFAULT 0,
+                    oi INTEGER DEFAULT 0,
+                    is_gap INTEGER DEFAULT 0,
+                    PRIMARY KEY (symbol, bar_minute)
+                );
+            """)
 
     # ---------------- Overnight Plans ---------------- #
 
@@ -826,3 +839,27 @@ class StockOptionsStorage:
                 return json.loads(row["value"])
             except Exception:
                 return row["value"]
+
+    def save_option_bar_1m(
+        self,
+        symbol: str,
+        bar_minute: str,
+        bid: float = 0.0,
+        ask: float = 0.0,
+        ltp: float = 0.0,
+        volume: int = 0,
+        oi: int = 0,
+        is_gap: bool = False
+    ):
+        """Persists 1m option bar deduplicated by (symbol, bar_minute)."""
+        with self._get_connection() as conn:
+            conn.execute("""
+                INSERT OR IGNORE INTO option_bars_1m (symbol, bar_minute, bid, ask, ltp, volume, oi, is_gap)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (symbol, bar_minute, float(bid), float(ask), float(ltp), int(volume), int(oi), 1 if is_gap else 0))
+
+    def get_option_bars_1m(self, symbol: str) -> List[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM option_bars_1m WHERE symbol = ? ORDER BY bar_minute ASC", (symbol,))
+            return [dict(r) for r in cur.fetchall()]
