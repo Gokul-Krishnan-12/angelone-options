@@ -198,7 +198,7 @@ class StockOptionsPaperAgent:
             return
 
         cur_ist = datetime.now()
-        is_testing = ("unittest" in sys.modules or "pytest" in sys.modules or os.environ.get("TESTING") == "1")
+        is_testing = (os.environ.get("TESTING_MODE") == "1")
         is_past_cutoff = (not is_testing and is_market_hours(cur_ist) and cur_ist.time() >= dt_time(13, 45))
 
         # Strict 09:15 - 09:20 IST Opening Bell Stabilization Lock: Avoid opening gap noise & whip traps
@@ -378,7 +378,7 @@ class StockOptionsPaperAgent:
 
         from datetime import time as dt_time
         cur_ist = datetime.now()
-        is_testing = ("unittest" in sys.modules or "pytest" in sys.modules or os.environ.get("TESTING") == "1")
+        is_testing = (os.environ.get("TESTING_MODE") == "1")
         is_eod_time = (not is_testing and dt_time(15, 15) <= cur_ist.time() <= dt_time(15, 30))
 
         updated_list = []
@@ -651,7 +651,7 @@ class StockOptionsPaperAgent:
             # 2. Check conditional trigger confirmation unless force_immediate is True
             if not force_immediate:
                 now_dt = datetime.now()
-                is_testing = ("unittest" in sys.modules or "pytest" in sys.modules or os.environ.get("TESTING") == "1")
+                is_testing = (os.environ.get("TESTING_MODE") == "1")
 
                 # 09:15 - 09:45 IST Opening Range & Institutional Footprint Stabilization Lock
                 if not is_testing and is_market_hours(now_dt) and dt_time(9, 15) <= now_dt.time() < dt_time(9, 45):

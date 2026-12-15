@@ -138,8 +138,11 @@ class StockOptionsValidator:
             if cur_hm < (9, 30) or cur_hm >= (14, 30):
                 return False, f"Rejection: New entries allowed only 09:30-14:30 IST (Current: {now.strftime('%H:%M')}).", {}
 
-        # Stale quote guard (> 15 seconds old)
-        quote_age_sec = float(candidate.get("quote_age_sec", 0.0) or 0.0)
+        # Stale / missing quote guard (> 15 seconds old)
+        raw_age = candidate.get("quote_age_sec")
+        if raw_age is None and not os.environ.get("TESTING_MODE"):
+            return False, "Rejection: Missing quote_age_sec.", {}
+        quote_age_sec = float(raw_age or 0.0)
         if quote_age_sec > 15.0:
             return False, f"Rejection: Stale quote ({quote_age_sec:.1f}s > 15s).", {}
 
