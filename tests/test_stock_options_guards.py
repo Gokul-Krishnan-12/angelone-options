@@ -358,6 +358,31 @@ class TestStockOptionsGuards(unittest.TestCase):
                     asyncio.run(ag.update_open_positions_ltp())
                     self.assertEqual(len(ag._stale_alerted_symbols), 1)
 
+    def test_persistence_partial_restart_final_exit(self):
+        import tempfile
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "so.db")
+            st1 = StockOptionsStorage(db_path)
+            st1.save_position({
+                "symbol": "RELIANCE29DEC261300CE", "underlying": "RELIANCE",
+                "option_type": "CE", "strike": 1300.0, "expiry": "29DEC2026",
+                "quantity": 500, "lot_size": 500, "lots": 1,
+                "entry_price": 30.0, "current_ltp": 30.0,
+                "stop_loss": 26.0, "target_1": 38.0, "target_2": 45.0,
+                "token": "12345", "is_paper": 1, "execution_mode": "PAPER"
+            })
+            st1.partially_close_position("RELIANCE29DEC261300CE", True, 250, 35.0, 30.2, 45.0, "Partial T1")
+            # Simulate restart with fresh StockOptionsStorage instance
+            st2 = StockOptionsStorage(db_path)
+            pos_after = st2.get_positions(is_paper=True, open_only=True)[0]
+            self.assertEqual(pos_after["quantity"], 250)
+            self.assertEqual(pos_after["stop_loss"], 30.2)
+            st2.close_position("RELIANCE29DEC261300CE", True, 39.0, "Target 2")
+            trades = st2.get_trades(is_paper=True)
+            self.assertEqual(len(trades), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -997,7 +997,8 @@ class StockOptionsPaperAgent:
             symbol=symbol,
             is_paper=True,
             exit_price=exec_exit,
-            exit_reason=reason
+            exit_reason=reason,
+            is_estimated=bool(fill_result.get("is_estimated", False))
         )
 
         entry_p = float(target.get("entry_price") or 0.0)

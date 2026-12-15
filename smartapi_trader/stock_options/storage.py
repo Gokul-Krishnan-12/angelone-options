@@ -173,9 +173,23 @@ class StockOptionsStorage:
                 "max_gain_pct REAL DEFAULT 0.0",
                 "max_loss_pct REAL DEFAULT 0.0",
                 "post_exit_ltp_1515 REAL DEFAULT 0.0",
+                "position_id TEXT DEFAULT ''",
+                "initial_stop_loss REAL DEFAULT 0.0",
+                "initial_risk REAL DEFAULT 0.0",
+                "is_estimated INTEGER DEFAULT 0",
             ):
                 try:
                     conn.execute(f"ALTER TABLE stock_options_trades ADD COLUMN {col_def};")
+                except Exception:
+                    pass
+            for col_def in (
+                "position_id TEXT DEFAULT ''",
+                "initial_stop_loss REAL DEFAULT 0.0",
+                "initial_risk REAL DEFAULT 0.0",
+                "is_estimated INTEGER DEFAULT 0",
+            ):
+                try:
+                    conn.execute(f"ALTER TABLE stock_options_positions ADD COLUMN {col_def};")
                 except Exception:
                     pass
 
@@ -365,7 +379,7 @@ class StockOptionsStorage:
                 rows.append(d)
             return rows
 
-    def close_position(self, symbol: str, is_paper: bool, exit_price: float, exit_reason: str = "Target Reached"):
+    def close_position(self, symbol: str, is_paper: bool, exit_price: float, exit_reason: str = "Target Reached", is_estimated: bool = False):
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM stock_options_positions WHERE symbol = ? AND is_paper = ? AND is_open = 1", (symbol, 1 if is_paper else 0))
