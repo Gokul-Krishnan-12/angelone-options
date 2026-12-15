@@ -772,15 +772,27 @@ class StockOptionsPaperAgent:
             if not is_valid:
                 return {"status": "rejected", "reason": reason}
 
-            # 2. Simulated Sizing & Fill via Simulation Engine
+            # 2. 0.5% Risk-Based Position Sizing (including estimated round-trip charges)
+            from smartapi_trader.utils.charges import calculate_option_charges
             lot_sz = params["lot_size"]
+            est_rt_chg = calculate_option_charges(params["entry_price"], params["stop_loss"], lot_sz, exchange="NFO")["total_charges"]
+            unit_risk_incl_chg = max(0.05, (params["entry_price"] - params["stop_loss"]) + (est_rt_chg / max(1, lot_sz)))
+            max_allowed_lots = self.validator.compute_position_lots(
+                capital=self.simulation_engine.virtual_balance,
+                risk_per_unit=unit_risk_incl_chg,
+                lot_size=lot_sz,
+                risk_pct=0.005
+            )
+            allowed_risk_rs = round(self.simulation_engine.virtual_balance * 0.005, 2)
+            req_one_lot_risk = round(unit_risk_incl_chg * lot_sz, 2)
+            if max_allowed_lots <= 0:
+                logger.warning(f"[PAPER_AGENT] Sizing skip {sym}: 1-lot risk ₹{req_one_lot_risk:.2f} > 0.5% limit ₹{allowed_risk_rs:.2f}.")
+                return {"status": "rejected", "reason": f"0.5% Risk Limit: 1 lot risk ₹{req_one_lot_risk:.2f} exceeds allowed ₹{allowed_risk_rs:.2f}."}
+
             configured_lots = int(self.storage.get_setting("stock_options_default_lots") or 1)
-            lots = int(candidate.get("lots") or configured_lots or 1)
+            requested_lots = int(candidate.get("lots") or configured_lots or 1)
+            lots = min(requested_lots, max_allowed_lots)
             qty = lot_sz * lots
-            cost_estimate = qty * params["entry_price"]
-            if lots > 1 and cost_estimate > (self.simulation_engine.virtual_balance * 0.45):
-                lots = 1
-                qty = lot_sz
 
             fill_result = self.simulation_engine.simulate_order_fill(
                 symbol=params["symbol"],

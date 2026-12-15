@@ -260,9 +260,10 @@ class TestStockOptionsGuards(unittest.TestCase):
                 with patch("smartapi_trader.stock_options.validator.now_ist", return_value=fixed_dt), \
                      patch("smartapi_trader.stock_options.validator.is_trading_day", return_value=True), \
                      patch("smartapi_trader.stock_options.validator.is_market_hours", return_value=True):
-                    # 1. Fill above plan (ask=31.0 vs planned=30.0)
+                    # 1. Fill above plan (ask=31.0 vs planned=30.0) with ₹5,00,000 capital (0.5% = ₹2,500 >= 1 lot risk)
                     q_above = {"ltp": 30.8, "best_bid": 30.6, "best_ask": 31.0, "timestamp": time.time() - 1.0}
                     ag1 = StockOptionsPaperAgent(storage=storage, market_data=MockMD(q_above))
+                    ag1.simulation_engine.virtual_balance = 500000.0
                     ag1.status = "RUNNING"
                     r1 = asyncio.run(ag1.execute_simulated_trade(dict(self.base_candidate)))
                     self.assertEqual(r1["status"], "success")
