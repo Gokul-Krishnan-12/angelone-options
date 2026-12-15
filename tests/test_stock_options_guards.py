@@ -237,6 +237,50 @@ class TestStockOptionsGuards(unittest.TestCase):
                     self.assertEqual(r_eod["status"], "success")
                     self.assertEqual(r_eod["exit_price"], round(31.0 * 0.99, 2))
 
+    def test_fill_based_sl_t1_t2_and_excessive_chase(self):
+        import asyncio
+        import tempfile
+        import time
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        class MockMD:
+            def __init__(self, q):
+                self._q = q
+            def get_spot_ltp(self, sym):
+                return 1300.0
+            def get_option_quote(self, **kwargs):
+                return self._q
+
+        fixed_dt = datetime(2026, 12, 15, 11, 0, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StockOptionsStorage(os.path.join(tmp, "so.db"))
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TESTING_MODE", None)
+                with patch("smartapi_trader.stock_options.validator.now_ist", return_value=fixed_dt), \
+                     patch("smartapi_trader.stock_options.validator.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.stock_options.validator.is_market_hours", return_value=True):
+                    # 1. Fill above plan (ask=31.0 vs planned=30.0)
+                    q_above = {"ltp": 30.8, "best_bid": 30.6, "best_ask": 31.0, "timestamp": time.time() - 1.0}
+                    ag1 = StockOptionsPaperAgent(storage=storage, market_data=MockMD(q_above))
+                    ag1.status = "RUNNING"
+                    r1 = asyncio.run(ag1.execute_simulated_trade(dict(self.base_candidate)))
+                    self.assertEqual(r1["status"], "success")
+                    pos1 = storage.get_positions(is_paper=True, open_only=True)[0]
+                    self.assertLess(pos1["stop_loss"], 31.0)
+                    self.assertLess(31.0, pos1["target_1"])
+
+                    # 2. Excessive chase (ask=40.0 vs planned=30.0 -> +33%) -> rejected before balance deduction
+                    q_chase = {"ltp": 39.8, "best_bid": 39.5, "best_ask": 40.0, "timestamp": time.time() - 1.0}
+                    ag2 = StockOptionsPaperAgent(storage=storage, market_data=MockMD(q_chase))
+                    ag2.status = "RUNNING"
+                    bal_before = ag2.simulation_engine.virtual_balance
+                    c2 = dict(self.base_candidate)
+                    c2["symbol"] = "TCS"
+                    r2 = asyncio.run(ag2.execute_simulated_trade(c2))
+                    self.assertEqual(r2["status"], "rejected")
+                    self.assertEqual(ag2.simulation_engine.virtual_balance, bal_before)
+
 
 if __name__ == "__main__":
     unittest.main()

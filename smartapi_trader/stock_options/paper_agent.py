@@ -792,6 +792,29 @@ class StockOptionsPaperAgent:
             )
 
             executed_entry = fill_result["executed_price"]
+            # Recalculate SL, T1, T2 from actual fill price, preserving validator's risk% and R-multiples
+            v_entry = max(0.05, float(params["entry_price"]))
+            v_risk = max(0.05, v_entry - float(params["stop_loss"]))
+            risk_pct = v_risk / v_entry
+            rr1 = (float(params["target_1"]) - v_entry) / v_risk
+            rr2 = (float(params["target_2"]) - v_entry) / v_risk
+
+            planned_prem = float(contract.get("indicative_premium") or 0.0)
+            if planned_prem > 0 and ((executed_entry - planned_prem) / planned_prem) > 0.20:
+                return {"status": "rejected", "reason": f"Anti-Chasing Guard: Fill ₹{executed_entry:.2f} > +20% above planned ₹{planned_prem:.2f}."}
+
+            unit_risk = round(max(0.05, executed_entry * risk_pct), 2)
+            final_sl = round(executed_entry - unit_risk, 2)
+            final_t1 = round(executed_entry + (unit_risk * rr1), 2)
+            final_t2 = round(executed_entry + (unit_risk * rr2), 2)
+            if not (0 < final_sl < executed_entry < final_t1 < final_t2):
+                return {"status": "rejected", "reason": f"Invalid post-fill brackets: SL={final_sl}, Fill={executed_entry}, T1={final_t1}, T2={final_t2}."}
+
+            params["stop_loss"] = final_sl
+            params["target_1"] = final_t1
+            params["target_2"] = final_t2
+            params["initial_stop_loss"] = final_sl
+
             cost = fill_result["trade_value"] + fill_result["charges"]
 
             if cost > self.simulation_engine.virtual_balance:
