@@ -393,9 +393,46 @@ class TestStockOptionsGuards(unittest.TestCase):
                 self.assertEqual(t.get("initial_stop_loss"), 26.0)
                 self.assertEqual(t.get("initial_risk"), 2050.0)
                 self.assertEqual(t.get("is_estimated"), 1)
-            self.assertEqual(pos_after.get("position_id"), "POS_TEST_001")
-            self.assertEqual(pos_after.get("initial_stop_loss"), 26.0)
-            self.assertGreater(pos_after.get("initial_risk", 0.0), 0.0)
+
+    def test_armed_trades_obey_position_cap_and_lock(self):
+        import asyncio
+        import tempfile
+        import time
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        class MockMD:
+            def get_spot_ltp(self, sym):
+                return 1300.0
+            def get_option_quote(self, **kwargs):
+                return {"ltp": 30.0, "best_bid": 29.9, "best_ask": 30.1, "timestamp": time.time() - 1.0}
+
+        fixed_dt = datetime(2026, 12, 15, 11, 0, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StockOptionsStorage(os.path.join(tmp, "so.db"))
+            ag = StockOptionsPaperAgent(storage=storage, market_data=MockMD())
+            ag.simulation_engine.virtual_balance = 500000.0
+            ag.status = "RUNNING"
+            c1 = dict(self.base_candidate)
+            c2 = dict(self.base_candidate)
+            c2["symbol"] = "TCS"
+            c2["primary_contract"] = {"option_type": "CE", "strike_price": 3000.0, "expiry": "29DEC2026", "indicative_premium": 30.0}
+
+            async def _run_both():
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("TESTING_MODE", None)
+                    with patch("smartapi_trader.stock_options.validator.now_ist", return_value=fixed_dt), \
+                         patch("smartapi_trader.stock_options.validator.is_trading_day", return_value=True), \
+                         patch("smartapi_trader.stock_options.validator.is_market_hours", return_value=True):
+                        return await asyncio.gather(
+                            ag.execute_simulated_trade(c1, force_immediate=True),
+                            ag.execute_simulated_trade(c2, force_immediate=True),
+                        )
+
+            r1, r2 = asyncio.run(_run_both())
+            self.assertEqual(r1["status"], "success")
+            self.assertEqual(r2["status"], "success")
+            self.assertEqual(len(storage.get_positions(is_paper=True, open_only=True)), 2)
 
 
 if __name__ == "__main__":

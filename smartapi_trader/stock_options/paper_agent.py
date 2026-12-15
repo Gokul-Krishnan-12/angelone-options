@@ -97,6 +97,7 @@ class StockOptionsPaperAgent:
         self.status = "RUNNING"  # "RUNNING", "PAUSED", "STOPPED"
         self.auto_execute = True
         self._lock = asyncio.Lock()
+        self._exec_lock = asyncio.Lock()
         self._monitor_task: Optional[asyncio.Task] = None
 
         # Load persisted settings or initialize defaults
@@ -652,6 +653,15 @@ class StockOptionsPaperAgent:
         """
         if self.status != "RUNNING":
             return {"status": "error", "message": f"Paper Agent is in {self.status} mode."}
+        async with self._exec_lock:
+            return await self._execute_simulated_trade_locked(candidate, plan_id=plan_id, force_immediate=force_immediate)
+
+    async def _execute_simulated_trade_locked(
+        self,
+        candidate: Dict[str, Any],
+        plan_id: str = "",
+        force_immediate: bool = False
+    ) -> Dict[str, Any]:
 
         async with self._lock:
             # 1. Validation (Independent of live market hours so paper testing can be simulated anytime)
