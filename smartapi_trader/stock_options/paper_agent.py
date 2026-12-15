@@ -440,7 +440,12 @@ class StockOptionsPaperAgent:
                     logger.debug(f"[PAPER_AGENT] Failed to fetch LTP for {sym}: {e}")
 
             if current_ltp <= 0:
-                current_ltp = float(pos.get("current_ltp") or entry_p)
+                if sym not in self._stale_alerted_symbols:
+                    logger.warning(f"[PAPER_AGENT] Stale/missing quote for open position {sym}; keeping open and retrying.")
+                    self._stale_alerted_symbols.add(sym)
+                updated_list.append(pos)
+                continue
+            self._stale_alerted_symbols.discard(sym)
 
             # 2. Compute Floating Real-time PnL
             unrealized_pnl = round((current_ltp - entry_p) * qty, 2)
@@ -772,11 +777,12 @@ class StockOptionsPaperAgent:
             if not is_valid:
                 return {"status": "rejected", "reason": reason}
 
-            # 2. 0.5% Risk-Based Position Sizing (including estimated round-trip charges)
+            # 2. 0.5% Risk-Based Position Sizing (size on lower of stop_loss or -15% floor, incl. round-trip charges)
             from smartapi_trader.utils.charges import calculate_option_charges
             lot_sz = params["lot_size"]
-            est_rt_chg = calculate_option_charges(params["entry_price"], params["stop_loss"], lot_sz, exchange="NFO")["total_charges"]
-            unit_risk_incl_chg = max(0.05, (params["entry_price"] - params["stop_loss"]) + (est_rt_chg / max(1, lot_sz)))
+            sizing_sl = min(float(params["stop_loss"]), round(float(params["entry_price"]) * 0.85, 2))
+            est_rt_chg = calculate_option_charges(params["entry_price"], sizing_sl, lot_sz, exchange="NFO")["total_charges"]
+            unit_risk_incl_chg = max(0.05, (params["entry_price"] - sizing_sl) + (est_rt_chg / max(1, lot_sz)))
             max_allowed_lots = self.validator.compute_position_lots(
                 capital=self.simulation_engine.virtual_balance,
                 risk_per_unit=unit_risk_incl_chg,

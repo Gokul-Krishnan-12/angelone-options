@@ -282,6 +282,82 @@ class TestStockOptionsGuards(unittest.TestCase):
                     self.assertEqual(r2["status"], "rejected")
                     self.assertEqual(ag2.simulation_engine.virtual_balance, bal_before)
 
+    def test_sizing_rejects_oversized_lot_and_caps_default_lots(self):
+        import asyncio
+        import tempfile
+        import time
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        class MockMD:
+            def __init__(self, q):
+                self._q = q
+            def get_spot_ltp(self, sym):
+                return 1300.0
+            def get_option_quote(self, **kwargs):
+                return self._q
+
+        fixed_dt = datetime(2026, 12, 15, 11, 0, 0)
+        q = {"ltp": 30.0, "best_bid": 29.9, "best_ask": 30.1, "timestamp": time.time() - 1.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StockOptionsStorage(os.path.join(tmp, "so.db"))
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TESTING_MODE", None)
+                with patch("smartapi_trader.stock_options.validator.now_ist", return_value=fixed_dt), \
+                     patch("smartapi_trader.stock_options.validator.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.stock_options.validator.is_market_hours", return_value=True):
+                    # 1. ₹1,00,000 capital (0.5% = ₹500) -> 1 lot RELIANCE (500 qty) > ₹500 -> rejected, nothing saved
+                    ag_small = StockOptionsPaperAgent(storage=storage, market_data=MockMD(q))
+                    ag_small.simulation_engine.virtual_balance = 100000.0
+                    ag_small.status = "RUNNING"
+                    r_rej = asyncio.run(ag_small.execute_simulated_trade(dict(self.base_candidate)))
+                    self.assertEqual(r_rej["status"], "rejected")
+                    self.assertEqual(len(storage.get_positions(is_paper=True, open_only=True)), 0)
+
+                    # 2. ₹10,00,000 capital (0.5% = ₹5,000), default_lots=10 -> capped to <= 2 lots
+                    storage.save_setting("stock_options_default_lots", 10)
+                    ag_big = StockOptionsPaperAgent(storage=storage, market_data=MockMD(q))
+                    ag_big.simulation_engine.virtual_balance = 1000000.0
+                    ag_big.status = "RUNNING"
+                    r_cap = asyncio.run(ag_big.execute_simulated_trade(dict(self.base_candidate)))
+                    self.assertEqual(r_cap["status"], "success")
+                    self.assertLessEqual(r_cap["fill"]["quantity"], 1000)
+
+    def test_stale_quote_alerts_only_once(self):
+        import asyncio
+        import tempfile
+        import time
+        from smartapi_trader.stock_options.paper_agent import StockOptionsPaperAgent
+        from smartapi_trader.stock_options.storage import StockOptionsStorage
+
+        class MockMD:
+            def get_spot_ltp(self, sym):
+                return 1300.0
+            def get_option_quote(self, **kwargs):
+                return {"ltp": 30.0, "best_bid": 29.9, "best_ask": 30.1, "timestamp": time.time() - 30.0}
+
+        mkt_dt = datetime(2026, 12, 15, 11, 0, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = StockOptionsStorage(os.path.join(tmp, "so.db"))
+            storage.save_position({
+                "symbol": "RELIANCE29DEC261300CE", "underlying": "RELIANCE",
+                "option_type": "CE", "strike": 1300.0, "expiry": "29DEC2026",
+                "quantity": 500, "lot_size": 500, "lots": 1,
+                "entry_price": 30.0, "current_ltp": 30.0,
+                "stop_loss": 26.0, "target_1": 38.0, "target_2": 45.0,
+                "token": "12345", "is_paper": 1, "execution_mode": "PAPER"
+            })
+            ag = StockOptionsPaperAgent(storage=storage, market_data=MockMD())
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TESTING_MODE", None)
+                with patch("smartapi_trader.utils.tz.now_ist", return_value=mkt_dt), \
+                     patch("smartapi_trader.utils.tz.is_trading_day", return_value=True), \
+                     patch("smartapi_trader.utils.tz.is_market_hours", return_value=True):
+                    asyncio.run(ag.update_open_positions_ltp())
+                    self.assertIn("RELIANCE29DEC261300CE", ag._stale_alerted_symbols)
+                    asyncio.run(ag.update_open_positions_ltp())
+                    self.assertEqual(len(ag._stale_alerted_symbols), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
