@@ -111,12 +111,17 @@ class StockOptionsValidator:
         now = now_ist()
         sym = candidate.get("symbol", "").upper()
 
-        # 1. Trading Session Validation
-        if not is_paper:
+        # 1. Trading Session Validation (enforced for both PAPER and LIVE unless in unit tests)
+        if not os.environ.get("TESTING_MODE"):
             if not is_trading_day(now):
                 return False, f"Rejection: Today ({now.strftime('%Y-%m-%d')}) is not an active NSE trading day.", {}
             if not is_market_hours(now):
                 return False, f"Rejection: Outside NSE market trading hours (Current IST: {now.strftime('%H:%M:%S')}).", {}
+
+        # Stale quote guard (> 15 seconds old)
+        quote_age_sec = float(candidate.get("quote_age_sec", 0.0) or 0.0)
+        if quote_age_sec > 15.0:
+            return False, f"Rejection: Stale quote ({quote_age_sec:.1f}s > 15s).", {}
 
         # 2. Stock Universe Eligibility
         if sym not in NSE_FO_STOCKS:

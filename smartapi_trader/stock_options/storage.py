@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 from smartapi_trader.utils.logger import logger
+from smartapi_trader.utils.charges import calculate_option_charges
 
 
 class StockOptionsStorage:
@@ -164,6 +165,19 @@ class StockOptionsStorage:
                     created_at TEXT
                 );
             """)
+            for col_def in (
+                "signal_time TEXT DEFAULT ''",
+                "underlying_price REAL DEFAULT 0.0",
+                "spread REAL DEFAULT 0.0",
+                "iv REAL DEFAULT 0.0",
+                "max_gain_pct REAL DEFAULT 0.0",
+                "max_loss_pct REAL DEFAULT 0.0",
+                "post_exit_ltp_1515 REAL DEFAULT 0.0",
+            ):
+                try:
+                    conn.execute(f"ALTER TABLE stock_options_trades ADD COLUMN {col_def};")
+                except Exception:
+                    pass
 
     # ---------------- Overnight Plans ---------------- #
 
@@ -362,8 +376,9 @@ class StockOptionsStorage:
             entry_p = float(pos["entry_price"])
             qty = int(pos["quantity"])
             gross_pnl = round((exit_price - entry_p) * qty, 2)
-            charges = round(40.0 + (exit_price * qty * 0.0006), 2)  # Brokerage + STT estimate
-            net_pnl = round(gross_pnl - charges, 2)
+            chg = calculate_option_charges(entry_p, exit_price, qty, exchange="NFO", num_orders=2)
+            charges = chg["total_charges"]
+            net_pnl = chg["net_pnl"]
             now = datetime.now().isoformat()
 
             # 1. Update position status
@@ -433,8 +448,9 @@ class StockOptionsStorage:
             remaining_lots = max(0, remaining_qty // lot_size)
 
             gross_pnl = round((exit_price - entry_p) * closed_qty, 2)
-            charges = round(20.0 + (exit_price * closed_qty * 0.0006), 2)
-            net_pnl = round(gross_pnl - charges, 2)
+            chg = calculate_option_charges(entry_p, exit_price, closed_qty, exchange="NFO", num_orders=1)
+            charges = chg["total_charges"]
+            net_pnl = chg["net_pnl"]
             now = datetime.now().isoformat()
 
             if remaining_qty > 0:
