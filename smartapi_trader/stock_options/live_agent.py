@@ -15,7 +15,7 @@ from smartapi_trader.execution.live_smartapi import LiveSmartAPIExecutionEngine
 from smartapi_trader.stock_options.storage import StockOptionsStorage
 from smartapi_trader.stock_options.validator import StockOptionsValidator, check_trigger_status
 from smartapi_trader.stock_options.universe import NSE_FO_STOCKS
-from smartapi_trader.utils.tz import is_market_hours
+from smartapi_trader.utils.tz import is_market_hours, now_ist
 from smartapi_trader.utils.logger import logger
 
 
@@ -144,7 +144,7 @@ class StockOptionsLiveAgent:
         if not self.armed_candidates:
             return
 
-        cur_ist = datetime.now()
+        cur_ist = now_ist()
         is_past_cutoff = (is_market_hours(cur_ist) and cur_ist.time() >= dt_time(13, 45))
 
         # Strict 09:15 - 09:20 IST Opening Bell Stabilization Lock: Avoid opening gap noise & whip traps
@@ -393,7 +393,7 @@ class StockOptionsLiveAgent:
 
             # 2. Check conditional trigger confirmation unless force_immediate is True
             if not force_immediate:
-                now_dt = datetime.now()
+                now_dt = now_ist()
 
                 # 09:15 - 09:20 IST Opening Bell Stabilization Lock: Hold in armed state to avoid opening gap whipsaws
                 if is_market_hours(now_dt) and dt_time(9, 15) <= now_dt.time() < dt_time(9, 20):
@@ -428,32 +428,46 @@ class StockOptionsLiveAgent:
             self.armed_candidates.pop(sym, None)
             self._persist_armed_candidates()
 
-            # Query real live market option LTP if available
+            # Query real live market option quote (NEVER fabricate fake 0.99/1.01 bid/ask spreads)
             indicative_prem = float(contract.get("indicative_premium", 10.0))
+            real_bid = 0.0
+            real_ask = 0.0
             if self.market_data:
                 try:
                     c_token = contract.get("instrument_token") or contract.get("symboltoken") or contract.get("token")
                     c_strike = float(contract.get("strike_price") or contract.get("strike") or 0.0)
                     c_symbol = contract.get("tradingsymbol") or contract.get("symbol", "")
                     c_opt_type = contract.get("option_type") or ("CE" if "CE" in c_symbol else "PE")
-                    live_opt_ltp = self.market_data.get_option_ltp(
-                        symbol=c_symbol,
-                        underlying=sym,
-                        token=c_token,
-                        strike=c_strike,
-                        option_type=c_opt_type
-                    )
-                    if live_opt_ltp > 0:
-                        indicative_prem = live_opt_ltp
+                    if hasattr(self.market_data, "get_option_quote"):
+                        q = self.market_data.get_option_quote(
+                            symbol=c_symbol, underlying=sym, token=c_token, strike=c_strike, option_type=c_opt_type
+                        )
+                        if isinstance(q, dict):
+                            if float(q.get("ltp", 0) or 0) > 0:
+                                indicative_prem = float(q["ltp"])
+                            real_bid = float(q.get("best_bid", 0) or 0)
+                            real_ask = float(q.get("best_ask", 0) or 0)
+                            if q.get("timestamp") is not None:
+                                candidate["quote_age_sec"] = max(0.0, time.time() - float(q["timestamp"]))
+                    else:
+                        live_opt_ltp = self.market_data.get_option_ltp(
+                            symbol=c_symbol,
+                            underlying=sym,
+                            token=c_token,
+                            strike=c_strike,
+                            option_type=c_opt_type
+                        )
+                        if live_opt_ltp > 0:
+                            indicative_prem = live_opt_ltp
                 except Exception as ex:
-                    logger.debug(f"[LIVE_AGENT] Live option LTP query failed for {sym}: {ex}")
+                    logger.debug(f"[LIVE_AGENT] Live option quote query failed for {sym}: {ex}")
 
             is_valid, reason, params = self.validator.validate_candidate_for_execution(
                 candidate=candidate,
                 current_spot=spot,
                 current_option_ltp=indicative_prem,
-                bid_price=indicative_prem * 0.99,
-                ask_price=indicative_prem * 1.01,
+                bid_price=real_bid,
+                ask_price=real_ask,
                 is_paper=False
             )
 
@@ -487,7 +501,7 @@ class StockOptionsLiveAgent:
             logger.info(f"[LIVE_AGENT] Submitting {sig.tradingsymbol} to mandatory RiskManager...")
             await self.bus.publish(sig)
 
-            # Record pending order into storage
+            # Record pending order only — do NOT create phantom open position before broker fill confirmation
             order_record = {
                 "order_id": f"ORD_STK_LIVE_{int(time.time() * 1000)}",
                 "plan_id": plan_id,
@@ -506,28 +520,6 @@ class StockOptionsLiveAgent:
                 "execution_mode": "LIVE"
             }
             self.storage.save_order(order_record)
-
-            # Record position expectation
-            pos_record = {
-                "symbol": params["symbol"],
-                "underlying": params["underlying"],
-                "option_type": params["option_type"],
-                "strike": params["strike"],
-                "expiry": params["expiry"],
-                "quantity": params["lot_size"],
-                "lot_size": params["lot_size"],
-                "lots": 1,
-                "entry_price": params["entry_price"],
-                "current_ltp": params["entry_price"],
-                "stop_loss": params["stop_loss"],
-                "target_1": params["target_1"],
-                "is_open": True,
-                "is_paper": False,
-                "execution_mode": "LIVE",
-                "entry_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-            self.storage.save_position(pos_record)
 
             if self.notifier:
                 try:

@@ -95,7 +95,31 @@ class RiskManager:
             self._raise_alert("WARNING", "MaxTradesLimit", f"Daily trade quota reached ({trades_count}/{max_quota}).")
             return
 
-        # 2b. Concurrent Positions & Correlation Guard Check
+        # 2b-extra. E-4 Physical-Settlement Blackout Guard for Single-Stock Options
+        if is_stock_option and getattr(signal, "expiry", ""):
+            try:
+                from smartapi_trader.utils.tz import now_ist
+                exp_str = str(signal.expiry).strip().upper()
+                exp_dt = None
+                for fmt in ("%d%b%Y", "%d-%b-%Y", "%Y-%m-%d"):
+                    try:
+                        exp_dt = datetime.strptime(exp_str, fmt).date()
+                        break
+                    except ValueError:
+                        continue
+                if exp_dt is not None:
+                    dte_days = (exp_dt - now_ist().date()).days
+                    if dte_days <= 4:
+                        self._raise_alert(
+                            "WARNING",
+                            "PhysicalSettlementGuard",
+                            f"Order rejected: {signal.tradingsymbol} has {dte_days} calendar days to expiry (E-4 physical settlement / margin blackout)."
+                        )
+                        return
+            except Exception:
+                pass
+
+        # 2c. Concurrent Positions & Correlation Guard Check
         open_positions = [p for p in self.state_mgr.positions.values() if p.is_open]
         open_index_positions = [p for p in open_positions if getattr(p, "underlying", "").upper() in index_names]
         open_stock_positions = [p for p in open_positions if getattr(p, "underlying", "").upper() not in index_names]
@@ -243,19 +267,10 @@ class RiskManager:
         lots = min(lots, max_lots_cap)
 
         if lots < 1:
-            # Allow minimum 1 lot only if available margin covers the contract
-            # AND the single lot risk fits within daily headroom or exception
-            margin_req = signal.entry_price * lot_size
-            if margin_req <= available_margin:
-                lots = 1
-                logger.info(
-                    f"[RISK] Minimum 1 lot permitted for {signal.underlying} "
-                    f"(Margin: ₹{margin_req:.2f} <= ₹{available_margin:.2f})."
-                )
-            else:
-                reason = "Margin insufficient" if margin_req > available_margin else f"Single lot risk (₹{risk_per_lot:.2f}) exceeds remaining daily drawdown headroom (₹{remaining_risk_budget:.2f})"
-                self._raise_alert("WARNING", "InsufficientRiskCapital", f"Order rejected: {reason}. Required margin: ₹{margin_req:.2f}, Available: ₹{available_margin:.2f}.")
-                return
+            # Strict capital preservation: NEVER override risk_per_lot cap to force 1 lot
+            reason = f"Single-lot risk (₹{risk_per_lot:.2f}) exceeds allowed trade risk budget (₹{effective_capital_at_risk:.2f})"
+            self._raise_alert("WARNING", "InsufficientRiskCapital", f"Order rejected: {reason}.")
+            return
 
         total_quantity = lots * lot_size
         margin_required = signal.entry_price * total_quantity
@@ -362,8 +377,11 @@ class RiskManager:
                 is_paper=(self.state_mgr.execution_mode == "PAPER")
             )
             await self.bus.publish(order_event)
-            # Immediately place protective Native Exchange Stop-Loss Limit order on broker
-            await self._place_exchange_stop_loss(pos_event)
+            # In PAPER mode place simulated resting SL immediately; in LIVE mode wait for BUY FillEvent
+            if self.state_mgr.execution_mode == "PAPER":
+                await self._place_exchange_stop_loss(pos_event)
+            else:
+                logger.info(f"[RISK] LIVE entry {order_event.order_id} submitted; protective SL armed for placement upon FillEvent confirmation.")
 
         if self.notifier:
             self.notifier.notify_trade_entry({
@@ -575,8 +593,13 @@ class RiskManager:
                 if getattr(pos, "sl_order_id", "") and (engine := self._get_active_engine()):
                     try:
                         await engine.modify_order(pos.sl_order_id, {
+                            "symbol": pos.symbol,
+                            "token": pos.token,
+                            "exchange": getattr(pos, "exchange", "NFO"),
                             "variety": "STOPLOSS",
                             "order_type": "STOPLOSS_LIMIT",
+                            "product_type": "INTRADAY",
+                            "duration": "DAY",
                             "price": new_limit,
                             "trigger_price": new_trigger,
                             "quantity": pos.quantity
@@ -616,8 +639,13 @@ class RiskManager:
                 if getattr(pos, "sl_order_id", "") and remaining_qty > 0 and (engine := self._get_active_engine()):
                     try:
                         await engine.modify_order(pos.sl_order_id, {
+                            "symbol": pos.symbol,
+                            "token": pos.token,
+                            "exchange": getattr(pos, "exchange", "NFO"),
                             "variety": "STOPLOSS",
                             "order_type": "STOPLOSS_LIMIT",
+                            "product_type": "INTRADAY",
+                            "duration": "DAY",
                             "price": getattr(pos, "sl_limit_price", self._round_to_tick(pos.stop_loss * 0.98)),
                             "trigger_price": getattr(pos, "sl_trigger_price", self._round_to_tick(pos.stop_loss)),
                             "quantity": remaining_qty
@@ -684,8 +712,13 @@ class RiskManager:
                     if getattr(pos, "sl_order_id", "") and (engine := self._get_active_engine()):
                         try:
                             await engine.modify_order(pos.sl_order_id, {
+                                "symbol": pos.symbol,
+                                "token": pos.token,
+                                "exchange": getattr(pos, "exchange", "NFO"),
                                 "variety": "STOPLOSS",
                                 "order_type": "STOPLOSS_LIMIT",
+                                "product_type": "INTRADAY",
+                                "duration": "DAY",
                                 "price": new_limit,
                                 "trigger_price": new_trigger,
                                 "quantity": pos.quantity

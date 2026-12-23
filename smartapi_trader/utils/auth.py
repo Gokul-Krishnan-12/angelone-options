@@ -65,7 +65,7 @@ class AngelAuthManager:
             self.session_expiry = time.time() + (23 * 3600)
             self.is_simulated = False
 
-            logger.info(f"[AUTH] Successfully authenticated! JWT Token: {self.jwt_token[:10]}*** | Feed Token: {self.feed_token[:8]}***")
+            logger.info(f"[AUTH] Successfully authenticated for client {self.client_code[:4]}***")
             return self.smart_api, self.jwt_token, self.feed_token
 
         except Exception as e:
@@ -217,9 +217,9 @@ class AngelAuthManager:
         return None
 
     def get_option_liquidity_metrics(self, exchange: str, token: str, tradingsymbol: str = "") -> Dict[str, Any]:
-        """Queries Angel One getMarketData FULL mode for Open Interest, Volume, and Bid-Ask Spread."""
-        if not self.smart_api:
-            return {"valid": True, "oi": 100000, "volume": 100000, "spread_pct": 0.5, "ltp": 0.0}
+        """Queries Angel One getMarketData FULL mode for Open Interest, Volume, and Bid-Ask Spread. Fails CLOSED on missing data."""
+        if not self.smart_api or self.is_simulated:
+            return {"valid": False, "oi": 0, "volume": 0, "best_bid": 0.0, "best_ask": 0.0, "spread_pct": 999.0, "ltp": 0.0, "reason": "Live SmartAPI session unavailable"}
         try:
             SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={exchange: [str(token)]})
@@ -256,29 +256,30 @@ class AngelAuthManager:
             if res and not res.get("status") and is_smartapi_rate_limit_error(res.get("message")):
                 SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
 
-            # Fallback to ltpData directly if FULL mode didn't return data
+            # Never fabricate OI/volume/spread on fallback; fail closed if depth unavailable
             if tradingsymbol:
                 ltp_val = self.get_token_ltp(exchange, tradingsymbol, str(token))
                 if ltp_val and ltp_val > 0:
                     return {
-                        "valid": True,
-                        "oi": 100000,
-                        "volume": 50000,
-                        "best_bid": ltp_val - 0.25,
-                        "best_ask": ltp_val + 0.25,
-                        "spread_pct": 0.2,
-                        "ltp": ltp_val
+                        "valid": False,
+                        "oi": 0,
+                        "volume": 0,
+                        "best_bid": 0.0,
+                        "best_ask": 0.0,
+                        "spread_pct": 999.0,
+                        "ltp": ltp_val,
+                        "reason": "Depth/OI unavailable from FULL market data"
                     }
         except Exception as e:
             if is_smartapi_rate_limit_error(e):
                 SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             logger.error(f"[AUTH] Error querying liquidity metrics for {token}: {e}")
-        return {"valid": True, "oi": 100000, "volume": 100000, "spread_pct": 0.5, "ltp": 0.0}
+        return {"valid": False, "oi": 0, "volume": 0, "best_bid": 0.0, "best_ask": 0.0, "spread_pct": 999.0, "ltp": 0.0, "reason": "Liquidity fetch failed"}
 
     def get_vix_metrics(self) -> Dict[str, Any]:
-        """Queries Angel One for live India VIX (token: 99926017 on NSE)."""
+        """Queries Angel One for live India VIX (token: 99926017 on NSE). Fails CLOSED if unavailable."""
         if not self.smart_api or self.is_simulated:
-            return {"valid": False, "vix": 15.0, "change_pct": 0.0, "is_expanding": True}
+            return {"valid": False, "vix": 0.0, "change_pct": 0.0, "is_expanding": False}
         try:
             SMARTAPI_RATE_LIMITER.wait_rest()
             res = self.smart_api.getMarketData(mode="FULL", exchangeTokens={"NSE": ["99926017"]})
@@ -313,7 +314,7 @@ class AngelAuthManager:
             if is_smartapi_rate_limit_error(e):
                 SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
             logger.debug(f"[AUTH] Error fetching India VIX: {e}")
-        return {"valid": False, "vix": 15.0, "change_pct": 0.0, "is_expanding": True}
+        return {"valid": False, "vix": 0.0, "change_pct": 0.0, "is_expanding": False}
 
     def get_option_chain_oi_metrics(self, exchange: str, tokens: List[str]) -> Dict[str, Any]:
         """Queries Angel One FULL market data for a basket of option strikes to compute OI and PCR."""

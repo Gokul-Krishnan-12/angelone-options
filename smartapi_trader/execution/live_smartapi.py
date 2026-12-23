@@ -76,16 +76,16 @@ class LiveSmartAPIExecutionEngine(ExecutionEngine):
             "Accept": "application/json",
             "X-UserType": "USER",
             "X-SourceID": "WEB",
-            "X-ClientLocalIP": "127.0.0.1",
-            "X-ClientPublicIP": "106.193.147.98",
-            "X-MACAddress": "fe80::216e:6507:4bfe:379",
+            "X-ClientLocalIP": os.environ.get("SMARTAPI_LOCAL_IP", "127.0.0.1"),
+            "X-ClientPublicIP": os.environ.get("SMARTAPI_PUBLIC_IP", "127.0.0.1"),
+            "X-MACAddress": os.environ.get("SMARTAPI_MAC_ADDRESS", "00:00:00:00:00:00"),
             "X-PrivateKey": self.api_key,
             "Authorization": f"Bearer {self.jwt_token}"
         }
 
     async def _on_order_event(self, event: OrderEvent):
-        """Processes incoming order from event bus if in LIVE execution mode."""
-        if self.state_mgr.execution_mode != "LIVE":
+        """Processes incoming order from event bus if in LIVE execution mode and non-paper."""
+        if self.state_mgr.execution_mode != "LIVE" or getattr(event, "is_paper", False):
             return
         if event.status == "PENDING":
             await self.submit_order({
@@ -119,9 +119,10 @@ class LiveSmartAPIExecutionEngine(ExecutionEngine):
             "exchange": order_params.get("exchange", "NFO"),
             "ordertype": order_params.get("order_type", "LIMIT"),
             "producttype": order_params.get("product_type", "INTRADAY"),
-            "duration": "DAY",
+            "duration": order_params.get("duration", "DAY"),
             "price": str(order_params.get("price")),
-            "quantity": str(order_params.get("quantity"))
+            "quantity": str(order_params.get("quantity")),
+            "ordertag": str(order_params.get("order_id", ""))[:20],
         }
         if order_params.get("trigger_price", 0) > 0:
             payload["triggerprice"] = str(order_params.get("trigger_price"))
@@ -173,9 +174,17 @@ class LiveSmartAPIExecutionEngine(ExecutionEngine):
             "orderid": order_id,
             "variety": modify_params.get("variety", "NORMAL"),
             "ordertype": modify_params.get("order_type", "LIMIT"),
+            "producttype": modify_params.get("product_type", "INTRADAY"),
+            "duration": modify_params.get("duration", "DAY"),
             "price": str(modify_params.get("price")),
-            "quantity": str(modify_params.get("quantity"))
+            "quantity": str(modify_params.get("quantity")),
         }
+        if modify_params.get("symbol"):
+            payload["tradingsymbol"] = modify_params["symbol"]
+        if modify_params.get("token"):
+            payload["symboltoken"] = str(modify_params["token"])
+        if modify_params.get("exchange"):
+            payload["exchange"] = modify_params["exchange"]
         if modify_params.get("trigger_price", 0) > 0:
             payload["triggerprice"] = str(modify_params.get("trigger_price"))
 
@@ -292,6 +301,13 @@ class LiveSmartAPIExecutionEngine(ExecutionEngine):
                         await self.bus.publish(local_ord)
                         updated.append({"order_id": ord_id, "new_status": "FILLED", "avg_price": avg_price})
                         logger.info(f"[LIVE_SMARTAPI] 🔄 Reconciled Order {ord_id} -> FILLED @ ₹{avg_price} (Qty: {fill_qty})")
+                    elif b_status in ["PARTIALLY_FILLED", "OPEN"] and fill_qty > local_ord.filled_quantity:
+                        local_ord.status = "PARTIALLY_FILLED" if b_status == "PARTIALLY_FILLED" else local_ord.status
+                        local_ord.filled_quantity = fill_qty
+                        local_ord.average_price = avg_price
+                        await self.bus.publish(local_ord)
+                        updated.append({"order_id": ord_id, "new_status": local_ord.status, "filled_qty": fill_qty, "avg_price": avg_price})
+                        logger.info(f"[LIVE_SMARTAPI] Partial fill update {ord_id}: {fill_qty} @ ₹{avg_price}")
                     elif b_status in ["REJECTED", "CANCELLED"] and local_ord.status != b_status:
                         local_ord.status = b_status
                         local_ord.rejection_reason = b_ord.get("text", "Broker rejected/cancelled")

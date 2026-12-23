@@ -90,7 +90,7 @@ class StateManager:
         import os
         import json
         levels = {}
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = ist_date_str()
         default_fallback = {
             "NIFTY": {"spot": 22700.0, "vwap": 22700.0, "pdh": 22800.0, "pdl": 22500.0, "high": 22800.0, "low": 22500.0},
             "BANKNIFTY": {"spot": 54200.0, "vwap": 54200.0, "pdh": 54500.0, "pdl": 53800.0, "high": 54500.0, "low": 53800.0},
@@ -171,10 +171,12 @@ class StateManager:
                     """, (symbol,)).fetchone()
 
                     b_price = 0.0
+                    b_time = ""
                     b_exchange = "NSE"
                     if b_row:
                         b_ord = dict(b_row)
                         b_price = float(b_ord.get("average_price") or b_ord.get("price") or 0.0)
+                        b_time = b_ord.get("created_at") or ""
                         b_exchange = b_ord.get("exchange") or "NSE"
 
                     # If no buy order found, look in positions table

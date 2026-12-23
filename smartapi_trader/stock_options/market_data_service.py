@@ -15,6 +15,7 @@ from smartapi_trader.utils.smartapi_throttle import (
     SMARTAPI_RATE_LIMITER,
     is_smartapi_rate_limit_error,
 )
+from smartapi_trader.utils.tz import now_ist
 
 
 class StockMarketDataService:
@@ -157,8 +158,9 @@ class StockMarketDataService:
         if not smart_conn or not token or not str(token).isdigit():
             return []
 
-        from_dt = (datetime.now() - timedelta(days=4)).strftime("%Y-%m-%d 09:15")
-        to_dt = datetime.now().strftime("%Y-%m-%d %H:%M")
+        now_dt = now_ist()
+        from_dt = (now_dt - timedelta(days=4)).strftime("%Y-%m-%d 09:15")
+        to_dt = now_dt.strftime("%Y-%m-%d %H:%M")
         payload = {
             "exchange": "NSE",
             "symboltoken": str(token),
@@ -211,6 +213,17 @@ class StockMarketDataService:
 
         if len(parsed) < 5:
             return None
+
+        # Drop in-progress incomplete final 5m candle to prevent repainting / look-ahead artifacts
+        if len(parsed) >= 6:
+            try:
+                last_ts_str = parsed[-1][0][:19].replace("T", " ")
+                last_bar_open = datetime.strptime(last_ts_str, "%Y-%m-%d %H:%M:%S")
+                now_naive_ist = now_ist().replace(tzinfo=None)
+                if 0 <= (now_naive_ist - last_bar_open).total_seconds() < 300:
+                    parsed = parsed[:-1]
+            except Exception:
+                pass
 
         latest_date = parsed[-1][0][:10]
         session_bars = [b for b in parsed if b[0][:10] == latest_date] or parsed

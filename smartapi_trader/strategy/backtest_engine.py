@@ -222,9 +222,9 @@ class BacktestEngine:
                     pdh = prev_levels.get(underlying, {}).get("pdh", 1e9)
                     pdl = prev_levels.get(underlying, {}).get("pdl", -1e9)
 
-                    # 1. 15m Macro Sweep Detection
+                    # 1. 15m Macro Sweep Detection (strictly prior CLOSED 15m bar — no look-ahead)
                     if self.enable_ilsme_sweep and time_part in ["09:30", "09:45", "10:00", "10:15", "10:30", "10:45", "11:00", "11:15", "13:30", "13:45", "14:00", "14:15", "14:30"]:
-                        bars_15m = [b for b in d["15m"] if b[0] <= ts]
+                        bars_15m = [b for b in d["15m"] if b[0] < ts]
                         if bars_15m:
                             last_15m = bars_15m[-1]
                             o15, h15, l15, c15 = last_15m[1], last_15m[2], last_15m[3], last_15m[4]
@@ -437,14 +437,15 @@ class BacktestEngine:
                         if "11:30" <= time_part <= "12:30":
                             st["armed_fvg"] = None
                             continue
-                            st["armed_fvg"] = None
-                            continue
 
                         if time_part >= "15:05":
                             st["armed_fvg"] = None
                             continue
 
                         fvg = st["armed_fvg"]
+                        if fvg.get("armed_bar_i") is None:
+                            fvg["armed_bar_i"] = bar_i
+                            continue  # Prevent same-bar instant look-ahead fill
                         if active_trade_direction == fvg["type"]:
                             continue
 
@@ -649,7 +650,8 @@ class BacktestEngine:
                                 entry_price=entry_opt,
                                 exit_price=exit_price,
                                 quantity=qty,
-                                exchange="BSE" if underlying == "SENSEX" else "NSE"
+                                exchange="BSE" if underlying == "SENSEX" else "NSE",
+                                trade_date=date_str,
                             )
 
                             net_pnl = round(realized_gross - charges["total_charges"], 2)
@@ -734,7 +736,7 @@ class BacktestEngine:
 
         gross_profit = sum(t["net_pnl"] for t in trades if t["net_pnl"] > 0)
         gross_loss = abs(sum(t["net_pnl"] for t in trades if t["net_pnl"] < 0))
-        pf = round(gross_profit / gross_loss, 2) if gross_loss > 0 else 99.0
+        pf = round(gross_profit / gross_loss, 2) if gross_loss > 0 else None
 
         avg_win_val = round(sum(t["net_pnl"] for t in wins) / len(wins), 2) if wins else 0.0
         avg_loss_val = round(sum(t["net_pnl"] for t in losses) / len(losses), 2) if losses else 0.0
@@ -744,6 +746,10 @@ class BacktestEngine:
 
         return {
             "summary": {
+                "data_quality_warnings": [
+                    "SYNTHETIC_OPTION_PRICES: Option premiums use linear delta=0.52 and fixed theta decay, NOT actual historical option OHLCV/bid-ask/IV.",
+                    "NOT_VALID_FOR_LIVE_APPROVAL: Real historical NSE option-chain data and walk-forward OOS validation are required before live deployment."
+                ],
                 "period": f"{dates[0]} to {dates[-1]} ({len(dates)} Sessions)",
                 "starting_capital": self.starting_capital,
                 "ending_capital": round(capital, 2),

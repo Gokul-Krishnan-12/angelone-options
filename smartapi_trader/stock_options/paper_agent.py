@@ -14,7 +14,8 @@ from typing import Dict, Any, List, Optional
 from smartapi_trader.stock_options.storage import StockOptionsStorage
 from smartapi_trader.stock_options.validator import StockOptionsValidator, check_trigger_status
 from smartapi_trader.stock_options.universe import NSE_FO_STOCKS
-from smartapi_trader.utils.tz import is_market_hours
+from smartapi_trader.utils.tz import is_market_hours, now_ist
+from smartapi_trader.utils.charges import calculate_option_charges
 from smartapi_trader.utils.logger import logger
 
 
@@ -51,8 +52,16 @@ class StockOptionsPaperEngine:
             exec_price = round(max(0.05, nominal_price), 2)
             is_estimated = True
         total_trade_value = round(exec_price * quantity, 2)
-        statutory_taxes = round(total_trade_value * 0.000625, 2)  # STT + GST + Stamp duty
-        total_charges = round(self.brokerage_per_order + statutory_taxes, 2)
+        is_exit = (transaction_type.upper() == "SELL")
+        chg = calculate_option_charges(
+            entry_price=0.0 if is_exit else exec_price,
+            exit_price=exec_price if is_exit else 0.0,
+            quantity=quantity,
+            exchange="NFO",
+            num_orders=1,
+            trade_date=now_ist().date(),
+        )
+        total_charges = chg["total_charges"]
 
         return {
             "symbol": symbol,
@@ -205,7 +214,7 @@ class StockOptionsPaperAgent:
         if not self.armed_candidates:
             return
 
-        cur_ist = datetime.now()
+        cur_ist = now_ist()
         is_testing = (os.environ.get("TESTING_MODE") == "1")
         is_past_cutoff = (not is_testing and is_market_hours(cur_ist) and cur_ist.time() >= dt_time(13, 45))
 
@@ -559,24 +568,20 @@ class StockOptionsPaperAgent:
                     )
                     continue
 
-            # 4c. Stagnation / Time-Decay Exit (60m holding without momentum displacement)
-            # Option buyers lose edge when positions stall flat or underwater.
-            # Never cut green trades (> +1.0%) early — only liquidate flat/losing positions (<= +1.0%) after 60m.
+            # 4c. Stagnation / Time-Decay Exit (45m holding without momentum displacement)
+            # Fixed tz-aware IST subtraction (previously raised silent TypeError against naive strptime)
             entry_time_str = pos.get("entry_time") or pos.get("created_at") or ""
             holding_mins = 0.0
             if entry_time_str:
                 try:
-                    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
-                        try:
-                            et = datetime.strptime(str(entry_time_str)[:19], fmt[:19])
-                            holding_mins = (cur_ist - et).total_seconds() / 60.0
-                            break
-                        except ValueError:
-                            continue
+                    raw_et = str(entry_time_str).replace("T", " ")[:19]
+                    et_naive = datetime.strptime(raw_et, "%Y-%m-%d %H:%M:%S")
+                    et_aware = et_naive.replace(tzinfo=cur_ist.tzinfo)
+                    holding_mins = max(0.0, (cur_ist - et_aware).total_seconds() / 60.0)
                 except Exception:
                     pass
 
-            max_stagnation_mins = float(self.storage.get_setting("stock_options_max_holding_mins") or 60.0)
+            max_stagnation_mins = float(self.storage.get_setting("stock_options_max_holding_mins") or 45.0)
             if holding_mins >= max_stagnation_mins and unrealized_pnl_pct <= 1.0:
                 logger.info(
                     f"[PAPER_AGENT] ⏳ STAGNATION EXIT (Time-Decay Guard): {sym} held for {int(holding_mins)}m "
@@ -686,7 +691,7 @@ class StockOptionsPaperAgent:
 
             # 2. Check conditional trigger confirmation unless force_immediate is True
             if not force_immediate:
-                now_dt = datetime.now()
+                now_dt = now_ist()
                 is_testing = (os.environ.get("TESTING_MODE") == "1")
 
                 # 09:15 - 09:45 IST Opening Range & Institutional Footprint Stabilization Lock

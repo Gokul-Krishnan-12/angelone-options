@@ -39,8 +39,10 @@ class TradingOrchestrator:
     strategy signals, risk filters, execution venues, and the web control plane.
     """
     def __init__(self, config_dir: str = "smartapi_trader/config"):
-        self.settings = load_yaml(os.path.join(config_dir, "settings.yaml"))
-        self.symbols = load_yaml(os.path.join(config_dir, "symbols.yaml"))
+        self.settings_file = os.path.join(config_dir, "settings.yaml")
+        self.symbols_file = os.path.join(config_dir, "symbols.yaml")
+        self.settings = load_yaml(self.settings_file)
+        self.symbols = load_yaml(self.symbols_file)
         
         self.event_bus = EventBus()
         self.mode = self.settings.get("execution", {}).get("execution_mode", "PAPER")
@@ -183,7 +185,7 @@ class TradingOrchestrator:
         self.stock_paper_agent = StockOptionsPaperAgent(
             storage=self.stock_storage,
             validator=self.stock_validator,
-            initial_capital=500000.0,
+            initial_capital=float(initial_cap),
             notifier=self.notifier,
             market_data=self.stock_market_data,
             event_bus=self.event_bus

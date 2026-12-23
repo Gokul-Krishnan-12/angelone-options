@@ -45,17 +45,20 @@ class Test1ChargesAndTaxation(unittest.TestCase):
 
     def test_standard_profitable_nifty_trade(self):
         # 1 Lot Nifty = 65 Qty, Buy @ 120, Sell @ 160 -> Gross PnL = +2600.0
-        c = calculate_option_charges(entry_price=120.0, exit_price=160.0, quantity=65, exchange="NFO")
+        # Verify Oct 2024 - Mar 2026 schedule (0.10% STT on sell turnover 10400 -> 10.40)
+        c_2025 = calculate_option_charges(entry_price=120.0, exit_price=160.0, quantity=65, exchange="NFO", trade_date="2025-06-15")
+        self.assertAlmostEqual(c_2025["stt"], 10.40, places=2)
+        # Verify Finance Act 2026 schedule (0.15% STT on sell turnover 10400 -> 15.60)
+        c = calculate_option_charges(entry_price=120.0, exit_price=160.0, quantity=65, exchange="NFO", trade_date="2026-06-15")
         self.assertAlmostEqual(c["gross_pnl"], 2600.0, places=2)
         self.assertEqual(c["brokerage"], 40.0)  # Flat 20 buy + 20 sell
-        # STT = 0.1% on sell turnover (160 * 65 = 10400 -> 10.40 STT)
-        self.assertAlmostEqual(c["stt"], 10.40, places=2)
+        self.assertAlmostEqual(c["stt"], 15.60, places=2)
         # Stamp duty = 0.003% on buy turnover (120 * 65 = 7800 -> 0.234 -> 0.23)
         self.assertAlmostEqual(c["stamp_duty"], 0.23, places=2)
         # GST = 18% on (Brokerage + Exch charges + SEBI)
         self.assertGreater(c["gst"], 7.0)
-        self.assertGreater(c["total_charges"], 55.0)
-        self.assertLess(c["total_charges"], 85.0)
+        self.assertGreater(c["total_charges"], 60.0)
+        self.assertLess(c["total_charges"], 90.0)
         self.assertAlmostEqual(c["net_pnl"], c["gross_pnl"] - c["total_charges"], places=2)
 
     def test_losing_trade_charges(self):

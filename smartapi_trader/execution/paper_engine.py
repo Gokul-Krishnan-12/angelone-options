@@ -28,12 +28,13 @@ class PaperExecutionEngine(ExecutionEngine):
         self.virtual_margin = self.virtual_cash
         self.open_orders: Dict[str, Dict[str, Any]] = {}
 
-        # Subscribe to order submission events
+        # Subscribe to order submission events and ticks (to trigger resting paper SLs)
         self.bus.subscribe(EventType.ORDER_UPDATE, self._on_order_event)
+        self.bus.subscribe(EventType.TICK, self.check_resting_stop_orders)
 
     async def _on_order_event(self, event: OrderEvent):
-        """Processes incoming order from event bus if in PAPER execution mode."""
-        if self.state_mgr.execution_mode != "PAPER":
+        """Processes incoming order from event bus if in PAPER execution mode and paper-tagged."""
+        if self.state_mgr.execution_mode != "PAPER" or not getattr(event, "is_paper", True):
             return
         if event.status == "PENDING":
             await self.submit_order({
@@ -98,8 +99,20 @@ class PaperExecutionEngine(ExecutionEngine):
 
         # Fill Price Model: Fill = Ask + (Spread * kappa) for BUY
         #                   Fill = Bid - (Spread * kappa) for SELL
+        order_type = str(order_params.get("order_type", "LIMIT")).upper()
+        enforce_limit = bool(order_params.get("enforce_limit_price", self.cfg.get("enforce_limit_price", False)))
         if tx_type == "BUY":
             fill_price = round(best_ask + (spread * self.kappa), 2)
+            # Enforce strict limit ceiling when enabled (realistic passive/capped LIMIT order)
+            if enforce_limit and order_type == "LIMIT" and limit_price > 0 and fill_price > limit_price:
+                rejected_event = OrderEvent(
+                    order_id=order_id, symbol=symbol, token=token, transaction_type=tx_type,
+                    quantity=qty, price=limit_price, status="REJECTED",
+                    rejection_reason=f"LIMIT not marketable: est fill ₹{fill_price:.2f} > limit ₹{limit_price:.2f}",
+                    is_paper=True
+                )
+                await self.bus.publish(rejected_event)
+                return {"status": False, "orderid": order_id, "message": rejected_event.rejection_reason}
             slippage = round(fill_price - limit_price, 2)
         else:
             fill_price = round(best_bid - (spread * self.kappa), 2)
@@ -123,13 +136,13 @@ class PaperExecutionEngine(ExecutionEngine):
             await self.bus.publish(rejected_event)
             return {"status": False, "orderid": order_id, "message": "Insufficient virtual margin"}
 
-        # 4. Execute Fill
+        # 4. Execute Fill (keep paper margin strictly isolated from live RMS margin)
         if tx_type == "BUY":
             self.virtual_margin -= total_value
         else:
             self.virtual_margin += total_value
 
-        self.state_mgr.available_margin = round(self.virtual_margin, 2)
+        self.state_mgr.paper_available_margin = round(self.virtual_margin, 2)
 
         fill_id = f"FILL_{int(time.time() * 1000)}"
         fill_event = FillEvent(
@@ -190,10 +203,48 @@ class PaperExecutionEngine(ExecutionEngine):
         logger.info(f"[PAPER_EXEC] Order {order_id} cancelled (variety={variety}).")
         cancelled_order = OrderEvent(
             order_id=order_id,
-            status="CANCELLED"
+            status="CANCELLED",
+            is_paper=True
         )
         await self.bus.publish(cancelled_order)
         return {"status": True, "orderid": order_id}
+
+    async def check_resting_stop_orders(self, tick: Any):
+        """Triggers resting STOPLOSS_LIMIT orders when live tick crosses trigger_price (models trigger->limit gap risk)."""
+        tok = str(getattr(tick, "token", ""))
+        ltp = float(getattr(tick, "ltp", 0.0) or 0.0)
+        if not tok or ltp <= 0:
+            return
+        for ord_id, ord_data in list(self.open_orders.items()):
+            if str(ord_data.get("token", "")) != tok or ord_data.get("variety") != "STOPLOSS":
+                continue
+            trig = float(ord_data.get("trigger_price", 0.0) or 0.0)
+            lim = float(ord_data.get("price", 0.0) or 0.0)
+            if trig > 0 and ltp <= trig:
+                # Realistic STOPLOSS_LIMIT gap behavior: only fills if bid/ltp >= limit_price
+                best_bid = float(getattr(tick, "best_bid", 0.0) or ltp)
+                if best_bid >= lim:
+                    self.open_orders.pop(ord_id, None)
+                    fill_p = round(max(lim, best_bid - (max(0.05, getattr(tick, "spread", 0.1)) * self.kappa)), 2)
+                    qty = int(ord_data.get("quantity", 0))
+                    self.virtual_margin += fill_p * qty
+                    self.state_mgr.paper_available_margin = round(self.virtual_margin, 2)
+                    await self.bus.publish(FillEvent(
+                        fill_id=f"PAPER_SL_FILL_{ord_id}", order_id=ord_id, symbol=ord_data.get("symbol", ""),
+                        token=tok, transaction_type="SELL", quantity=qty, price=fill_p,
+                        slippage=round(max(0.0, trig - fill_p), 2), execution_venue="PAPER"
+                    ))
+                    await self.bus.publish(OrderEvent(
+                        order_id=ord_id, symbol=ord_data.get("symbol", ""), token=tok,
+                        transaction_type="SELL", order_type="STOPLOSS_LIMIT", quantity=qty,
+                        price=lim, trigger_price=trig, status="FILLED", filled_quantity=qty,
+                        average_price=fill_p, variety="STOPLOSS", is_paper=True
+                    ))
+                else:
+                    logger.warning(
+                        f"[PAPER_EXEC] STOPLOSS_LIMIT {ord_id} TRIGGERED @ ₹{ltp:.2f} (<= ₹{trig:.2f}) "
+                        f"but UNFILLED due to gap below limit ₹{lim:.2f}!"
+                    )
 
     async def get_positions(self) -> Dict[str, Any]:
         return {

@@ -4,6 +4,7 @@ from typing import Dict, List, Optional, Tuple
 from smartapi_trader.core.events import TickEvent, BarEvent
 from smartapi_trader.core.event_bus import EventBus
 from smartapi_trader.utils.logger import logger
+from smartapi_trader.utils.tz import now_ist, IST
 
 class Candle:
     """Represents an OHLCV candle with VWAP calculations."""
@@ -110,7 +111,17 @@ class CandleAggregator:
     async def on_tick(self, tick: TickEvent):
         """Processes tick, updates active candle or rolls over to new candle."""
         token = tick.token
-        now = datetime.now()
+        now = now_ist()
+        raw_tt = getattr(tick, "tick_time", "")
+        if raw_tt:
+            try:
+                ts_val = float(raw_tt)
+                if ts_val > 1e12:
+                    ts_val = ts_val / 1000.0
+                if 1.5e9 < ts_val < 4.0e9:
+                    now = datetime.fromtimestamp(ts_val, tz=IST)
+            except (ValueError, TypeError, OSError):
+                pass
 
         # Track session volume for VWAP
         if token not in self.session_data:
