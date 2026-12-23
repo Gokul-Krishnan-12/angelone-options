@@ -42,8 +42,8 @@ class StockMarketDataService:
         self._last_rest_ts: float = 0.0
         self._last_candle_ts: float = 0.0
 
-    def _throttle_candles(self, min_gap: float = 1.65):
-        """Enforces unified >= 1.5s spacing (and cooldowns) for SmartAPI historical getCandleData."""
+    def _throttle_candles(self, min_gap: float = 2.50):
+        """Enforces unified >= 2.5s spacing (and cooldowns) for SmartAPI historical getCandleData."""
         SMARTAPI_RATE_LIMITER.wait_candle(min_gap=min_gap)
         self._last_candle_ts = time.time()
         self._last_rest_ts = self._last_candle_ts
@@ -147,8 +147,8 @@ class StockMarketDataService:
                 self._notify_rate_limit_if_detected(str(e), "NSE batch quotes")
                 logger.debug(f"[MARKET_DATA] Batch quote fetch failed: {e}")
 
-    def _fetch_intraday_candles(self, symbol: str, token: str, ttl_seconds: float = 120.0) -> List[List[Any]]:
-        """Fetches recent 5-minute OHLCV candles from SmartAPI with unified spacing and 4s-6s rate-limit backoff."""
+    def _fetch_intraday_candles(self, symbol: str, token: str, ttl_seconds: float = 240.0) -> List[List[Any]]:
+        """Fetches recent 5-minute OHLCV candles from SmartAPI with unified spacing and 6s rate-limit backoff."""
         now = time.time()
         cached = self._candle_cache.get(symbol)
         if cached and (now - cached[1]) < ttl_seconds:
@@ -159,6 +159,10 @@ class StockMarketDataService:
             return []
 
         now_dt = now_ist()
+        # Avoid 09:00-09:15 IST pre-market bursts when no new intraday 5m bar has printed yet
+        from datetime import time as _dtime
+        if _dtime(8, 45) <= now_dt.time() < _dtime(9, 15) and cached:
+            return cached[0]
         from_dt = (now_dt - timedelta(days=4)).strftime("%Y-%m-%d 09:15")
         to_dt = now_dt.strftime("%Y-%m-%d %H:%M")
         payload = {
@@ -171,7 +175,7 @@ class StockMarketDataService:
 
         for attempt in range(2):
             try:
-                self._throttle_candles(1.65)
+                self._throttle_candles(2.50)
                 res = smart_conn.getCandleData(payload)
                 if res and isinstance(res, dict) and res.get("status") and res.get("data"):
                     bars = res["data"]
@@ -180,18 +184,18 @@ class StockMarketDataService:
                 elif res and isinstance(res, dict) and not res.get("status"):
                     msg = f"{res.get('message') or ''} ({res.get('errorcode') or ''})".strip()
                     if is_smartapi_rate_limit_error(msg):
-                        SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
+                        SMARTAPI_RATE_LIMITER.trigger_candle_backoff(6.0)
                         if attempt == 0:
-                            logger.debug(f"[MARKET_DATA] Candle rate limit on {symbol} ({msg}); backing off 5.0s before retry.")
+                            logger.debug(f"[MARKET_DATA] Candle rate limit on {symbol} ({msg}); backing off 6.0s before retry.")
                             continue
                     self._notify_rate_limit_if_detected(msg, f"NSE candles ({symbol})")
                     break
             except Exception as e:
                 err_str = str(e)
                 if is_smartapi_rate_limit_error(err_str):
-                    SMARTAPI_RATE_LIMITER.trigger_candle_backoff(5.0)
+                    SMARTAPI_RATE_LIMITER.trigger_candle_backoff(6.0)
                     if attempt == 0:
-                        logger.debug(f"[MARKET_DATA] Candle rate limit exception on {symbol}; backing off 5.0s before retry.")
+                        logger.debug(f"[MARKET_DATA] Candle rate limit exception on {symbol}; backing off 6.0s before retry.")
                         continue
                 self._notify_rate_limit_if_detected(err_str, f"NSE candles ({symbol})")
                 logger.debug(f"[MARKET_DATA] Candle fetch failed for {symbol}: {e}")

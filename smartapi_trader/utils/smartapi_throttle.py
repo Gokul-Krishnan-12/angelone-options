@@ -29,7 +29,7 @@ def is_smartapi_rate_limit_error(msg_or_err: Any) -> bool:
 class SmartApiRateLimiter:
     """Thread-safe coordinator enforcing global REST spacing and stricter candle spacing."""
 
-    def __init__(self, rest_gap: float = 0.36, candle_gap: float = 1.65, candle_rest_gap: float = 0.55):
+    def __init__(self, rest_gap: float = 0.45, candle_gap: float = 2.50, candle_rest_gap: float = 0.75):
         self._lock = threading.Lock()
         self.rest_gap = rest_gap
         self.candle_gap = candle_gap

@@ -734,3 +734,28 @@ async def get_stock_quote(symbol: str):
     if not so_ctx.market_data:
         raise HTTPException(status_code=503, detail="Market data service not initialized.")
     return so_ctx.market_data.get_stock_technical_summary(symbol)
+
+
+@router.get("/rs-vcp-oi/status")
+async def get_rs_vcp_oi_status(limit: int = 50):
+    """Returns RS-VCP-OI shadow/live gate configuration counts and recent decisions."""
+    from smartapi_trader.strategy.rs_vcp_oi.shadow_runner import RSVCPShadowRunner
+    db_p = getattr(so_ctx.storage, "db_path", "data/stock_options.db") if so_ctx.storage else "data/stock_options.db"
+    runner = RSVCPShadowRunner(db_path=db_p)
+    paper_enforced = bool(so_ctx.storage.get_setting("enforce_rs_vcp_oi_paper", False)) if so_ctx.storage else False
+    live_enforced = bool(so_ctx.storage.get_setting("enforce_rs_vcp_oi_live", True)) if so_ctx.storage else True
+    return {
+        "status": "success",
+        "paper_gate_enforced": paper_enforced,
+        "live_gate_enforced": live_enforced,
+        **runner.get_summary(limit=limit),
+    }
+
+
+@router.get("/rs-vcp-oi/decisions")
+async def get_rs_vcp_oi_decisions(limit: int = 50):
+    """Returns recent RS-VCP-OI evaluated decisions for head-to-head comparison."""
+    from smartapi_trader.strategy.rs_vcp_oi.shadow_runner import RSVCPShadowRunner
+    db_p = getattr(so_ctx.storage, "db_path", "data/stock_options.db") if so_ctx.storage else "data/stock_options.db"
+    runner = RSVCPShadowRunner(db_path=db_p)
+    return {"status": "success", **runner.get_summary(limit=limit)}

@@ -75,18 +75,25 @@ class SmartStreamClient:
             self._ws_task = asyncio.create_task(self._run_live_stream())
 
     async def stop(self):
-        """Gracefully disconnects and stops streaming loops."""
+        """Gracefully disconnects and stops streaming loops without blocking shutdown."""
         self.running = False
         self.is_connected = False
-        if self._ws_task:
-            self._ws_task.cancel()
-        if self._sim_task:
-            self._sim_task.cancel()
         if self._ws_client:
             try:
+                # Prevent SmartWebSocketV2 internal auto-reconnect during shutdown
+                if hasattr(self._ws_client, "MAX_RETRY_ATTEMPT"):
+                    self._ws_client.MAX_RETRY_ATTEMPT = 0
+                if hasattr(self._ws_client, "current_retry_attempt"):
+                    self._ws_client.current_retry_attempt = 999999
+                if hasattr(self._ws_client, "wsapp") and self._ws_client.wsapp:
+                    self._ws_client.wsapp.close()
                 self._ws_client.close_connection()
             except Exception:
                 pass
+        if self._ws_task and not self._ws_task.done():
+            self._ws_task.cancel()
+        if self._sim_task and not self._sim_task.done():
+            self._sim_task.cancel()
         logger.info("[STREAM] Stream client stopped.")
 
     async def _run_live_stream(self):

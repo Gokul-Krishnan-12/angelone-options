@@ -475,6 +475,32 @@ class StockOptionsLiveAgent:
                 logger.warning(f"[LIVE_AGENT] Pre-trade validation rejected candidate {candidate.get('symbol')}: {reason}")
                 return {"status": "rejected", "reason": reason}
 
+            # 1b. RS-VCP-OI deterministic gate (ENFORCED by default in LIVE before RiskManager)
+            try:
+                from smartapi_trader.strategy.rs_vcp_oi.shadow_runner import RSVCPShadowRunner
+                if not hasattr(self, "_rs_vcp_runner"):
+                    db_p = getattr(self.storage, "db_path", "data/stock_options.db")
+                    self._rs_vcp_runner = RSVCPShadowRunner(db_path=db_p)
+                enforce_rs_live = bool(self.storage.get_setting("enforce_rs_vcp_oi_live", True)) if self.storage else True
+                rs_ok, rs_reasons, _ = self._rs_vcp_runner.evaluate_and_log(
+                    mode="LIVE",
+                    candidate=candidate,
+                    params=params,
+                    bid_price=real_bid,
+                    ask_price=real_ask,
+                    plan_id=plan_id,
+                    enforce=enforce_rs_live,
+                    market_data=self.market_data,
+                    enforce_session_window=(os.environ.get("TESTING_MODE") != "1"),
+                )
+                if enforce_rs_live and not rs_ok:
+                    msg = f"RS-VCP-OI Live Gate: {'; '.join(rs_reasons)}"
+                    logger.warning(f"[LIVE_AGENT] Rejected {sym}: {msg}")
+                    return {"status": "rejected", "reason": msg}
+            except Exception as rs_err:
+                logger.error(f"[LIVE_AGENT] RS-VCP-OI live gate error (fail closed): {rs_err}")
+                return {"status": "rejected", "reason": "RS-VCP-OI live gate unavailable (fail closed)."}
+
             # 2. Construct SignalEvent for existing RiskManager validation
             strat_name = f"StockOpt_{candidate.get('setup_type', 'Momentum')}"
             sig = SignalEvent(

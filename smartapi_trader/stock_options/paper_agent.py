@@ -792,6 +792,29 @@ class StockOptionsPaperAgent:
             if not is_valid:
                 return {"status": "rejected", "reason": reason}
 
+            # 1b. RS-VCP-OI deterministic shadow evaluation (logs every decision to SQLite; enforces only if toggled on)
+            try:
+                from smartapi_trader.strategy.rs_vcp_oi.shadow_runner import RSVCPShadowRunner
+                if not hasattr(self, "_rs_vcp_runner"):
+                    db_p = getattr(self.storage, "db_path", "data/stock_options.db")
+                    self._rs_vcp_runner = RSVCPShadowRunner(db_path=db_p)
+                enforce_rs = bool(self.storage.get_setting("enforce_rs_vcp_oi_paper", False)) if self.storage else False
+                rs_ok, rs_reasons, _ = self._rs_vcp_runner.evaluate_and_log(
+                    mode="PAPER",
+                    candidate=candidate,
+                    params=params,
+                    bid_price=real_bid,
+                    ask_price=real_ask,
+                    plan_id=plan_id,
+                    enforce=enforce_rs,
+                    market_data=self.market_data,
+                    enforce_session_window=(os.environ.get("TESTING_MODE") != "1"),
+                )
+                if enforce_rs and not rs_ok:
+                    return {"status": "rejected", "reason": f"RS-VCP-OI Gate: {'; '.join(rs_reasons)}"}
+            except Exception as rs_err:
+                logger.debug(f"[PAPER_AGENT] RS-VCP-OI shadow eval error: {rs_err}")
+
             # 2. 0.5% Risk-Based Position Sizing (size on lower of stop_loss or -15% floor, incl. round-trip charges)
             from smartapi_trader.utils.charges import calculate_option_charges
             lot_sz = params["lot_size"]

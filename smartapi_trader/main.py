@@ -553,7 +553,10 @@ class TradingOrchestrator:
             logger.debug(f"[ORCHESTRATOR] Holiday background sync launch error: {e}")
 
     async def shutdown(self):
-        """Gracefully halts all components and flushes event buffers."""
+        """Gracefully halts all components once and exits promptly."""
+        if getattr(self, "_shutdown_started", False):
+            return
+        self._shutdown_started = True
         logger.warning("[ORCHESTRATOR] Initiating graceful shutdown...")
         if hasattr(self, "stock_paper_agent") and self.stock_paper_agent:
             self.stock_paper_agent.stop()
@@ -585,10 +588,14 @@ async def run_server():
     config = uvicorn.Config(app=app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(config)
 
+    def _request_shutdown():
+        server.should_exit = True
+        asyncio.create_task(orchestrator.shutdown())
+
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, lambda: asyncio.create_task(orchestrator.shutdown()))
+            loop.add_signal_handler(sig, _request_shutdown)
         except NotImplementedError:
             pass
 

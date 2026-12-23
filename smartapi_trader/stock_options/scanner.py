@@ -158,6 +158,10 @@ class IntradayAIScanner:
                 )
 
                 if in_session:
+                    # Wait until 09:15 IST for automatic scans so pre-market does not trigger AB1021 candle bursts
+                    if now.time() < dt_time(9, 15):
+                        await asyncio.sleep(10)
+                        continue
                     # Check if enough time elapsed since last scan
                     elapsed_secs = time.time() - self._last_scan_time
                     target_interval_secs = self.interval_mins * 60
@@ -241,10 +245,11 @@ class IntradayAIScanner:
 
                 logger.info(f"[INTRADAY_SCANNER] Executing scan {scan_id} (Manual: {is_manual}, Max Cap: {clamped_max}, InSession: {in_session})...")
 
-                # 1. Retrieve fresh data and rank candidate universe
-                shortlisted = self.market_data.rank_and_shortlist_stocks(
-                    candidate_symbols=self.selected_universe,
-                    max_shortlist=6
+                # 1. Retrieve fresh data and rank candidate universe off the event loop (keeps FastAPI responsive)
+                shortlisted = await asyncio.to_thread(
+                    self.market_data.rank_and_shortlist_stocks,
+                    self.selected_universe,
+                    6,
                 )
 
                 # 2. Check event-driven reanalysis gate (unless manual trigger)
