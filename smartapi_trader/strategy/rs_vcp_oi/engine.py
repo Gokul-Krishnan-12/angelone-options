@@ -31,9 +31,9 @@ class RSVCPConfig:
     initial_premium_sl_pct: float = 0.25
     trail_activation_r: float = 1.0
     trail_distance_r: float = 0.8
-    time_stop_mins: float = 60.0
+    time_stop_mins: float = 30.0
     time_stop_min_r: float = 0.5
-    max_hold_mins: float = 120.0
+    max_hold_mins: float = 45.0
     min_reward_to_friction: float = 3.0
 
 

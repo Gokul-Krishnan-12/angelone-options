@@ -604,7 +604,7 @@ class StockOptionsPaperAgent:
                 except Exception:
                     pass
 
-            max_stagnation_mins = float(self.storage.get_setting("stock_options_max_holding_mins") or 120.0)
+            max_stagnation_mins = float(self.storage.get_setting("stock_options_max_holding_mins") or 45.0)
             if holding_mins >= max_stagnation_mins and unrealized_pnl_pct <= 1.0:
                 logger.info(
                     f"[PAPER_AGENT] ⏳ STAGNATION EXIT (Time-Decay Guard): {sym} held for {int(holding_mins)}m "

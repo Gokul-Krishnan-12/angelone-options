@@ -133,14 +133,8 @@ class TestAIConvictionFilter(unittest.IsolatedAsyncioTestCase):
 
 class TestExitEngine(unittest.TestCase):
     def test_time_stop_and_eod_exit(self):
-        # At 45m (below updated 60m time stop), trade is NOT prematurely cut
-        exit_early, _, _ = should_exit_position(
-            dt_time(10, 15), 45.0, 100.0, 101.0, 102.0, 75.0, 1305.0, 1290.0, "CE"
-        )
-        self.assertFalse(exit_early)
-
         exit_ts, reason_ts, _ = should_exit_position(
-            dt_time(10, 35), 65.0, 100.0, 101.0, 102.0, 75.0, 1305.0, 1290.0, "CE"
+            dt_time(10, 15), 35.0, 100.0, 101.0, 102.0, 75.0, 1305.0, 1290.0, "CE"
         )
         self.assertTrue(exit_ts)
         self.assertEqual(reason_ts, "TIME_STOP_STALLED")
