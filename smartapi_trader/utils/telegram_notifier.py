@@ -1,8 +1,10 @@
 import os
 import asyncio
+import html
 import json
 import logging
 import datetime
+import sqlite3
 import threading
 import time
 import urllib.parse
@@ -10,8 +12,39 @@ import urllib.request
 import urllib.error
 import concurrent.futures
 from typing import Any, Dict, List, Optional, Tuple
-from smartapi_trader.utils.tz import now_ist, is_trading_day
+from smartapi_trader.utils.tz import now_ist, is_trading_day, ist_date_str
 from smartapi_trader.utils.logger import logger
+
+
+def _esc(val: Any) -> str:
+    """Safely escapes dynamic values for Telegram HTML parse_mode."""
+    return html.escape("" if val is None else str(val), quote=False)
+
+
+def _fmt_inr(val: Any, signed: bool = False) -> str:
+    """Formats rupee values consistently (e.g., +₹1,234.56 / -₹1,234.56)."""
+    try:
+        num = float(val or 0.0)
+    except (ValueError, TypeError):
+        num = 0.0
+    if signed:
+        prefix = "+" if num >= 0 else "-"
+        return f"{prefix}₹{abs(num):,.2f}"
+    if num < 0:
+        return f"-₹{abs(num):,.2f}"
+    return f"₹{num:,.2f}"
+
+
+def _truncate_tg(text: str, limit: int = 4000) -> str:
+    """Trims text cleanly on a line boundary to stay within Telegram's 4096-char limit."""
+    if not text or len(text) <= limit:
+        return text
+    suffix = "\n<i>…(truncated)</i>"
+    budget = max(0, limit - len(suffix))
+    cut = text.rfind("\n", 0, budget)
+    if cut < budget // 2:
+        cut = budget
+    return text[:cut] + suffix
 
 class TelegramNotifier:
     """
@@ -29,6 +62,7 @@ class TelegramNotifier:
         self._last_panic_alert_time = 0.0
         self._last_panic_reason = ""
         self._last_discard_alert_time = 0.0
+        self.stock_storage: Optional[Any] = None
 
     def update_config(self, config: Dict[str, Any]):
         self.config = config
@@ -49,6 +83,9 @@ class TelegramNotifier:
 
         if not token or not cid:
             return False, "Bot Token and Chat ID are required."
+
+        if parse_mode == "HTML":
+            text = _truncate_tg(text, limit=4000)
 
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         payload = {
@@ -137,12 +174,13 @@ class TelegramNotifier:
         slip_txt = f" | Slip: {slippage:+.2f}" if abs(slippage) > 0.01 else ""
 
         message = (
-            f"⚡ <b>NEW POSITION ENTERED</b>\n\n"
-            f"{dir_icon} <b>Instrument:</b> <b>{symbol}</b>\n"
-            f"🧠 <b>Strategy:</b> <code>{strategy_label}</code>\n"
+            f"⚡ <b>NEW POSITION ENTERED</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{dir_icon} <b>Instrument:</b> <b>{_esc(symbol)}</b>\n"
+            f"🧠 <b>Strategy:</b> <code>{_esc(strategy_label)}</code>\n"
             f"📦 <b>Size:</b> {lots} Lot{'s' if lots > 1 else ''} ({quantity} Qty) @ ₹{entry_price:.2f}{slip_txt}\n"
             f"🛑 <b>Stop-Loss:</b> ₹{stop_loss:.2f} (-{risk_pct:.1f}%)\n"
-            f"🎯 <b>Target 1:</b> {t1_label}\n"
+            f"🎯 <b>Target 1:</b> {_esc(t1_label)}\n"
             f"🏷 <b>Mode:</b> {mode_tag} | ⏱ <b>Time:</b> {now_str} IST"
         )
         self.send_message_async(message)
@@ -162,12 +200,13 @@ class TelegramNotifier:
         now_str = now_ist().strftime("%H:%M:%S")
 
         message = (
-            f"🎯 <b>TARGET 1 HIT — PARTIAL GAINS BOOKED</b>\n\n"
-            f"📈 <b>Instrument:</b> <b>{symbol}</b>\n"
+            f"🎯 <b>TARGET 1 HIT — PARTIAL GAINS BOOKED</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📈 <b>Instrument:</b> <b>{_esc(symbol)}</b>\n"
             f"📦 <b>Booked:</b> {booked_qty} units @ ₹{price:.2f}\n"
-            f"💰 <b>Realized Gain:</b> <code>+₹{pnl:,.2f}</code> (+{gain_pts:.2f} pts)\n"
+            f"💰 <b>Realized Gain:</b> <code>{_fmt_inr(pnl, signed=True)}</code> (+{gain_pts:.2f} pts)\n"
             f"🛡 <b>Action:</b> Stop-Loss on remaining lot moved to BREAKEVEN\n"
-            f"🏷 <b>Mode:</b> {mode} | ⏱ {now_str} IST"
+            f"🏷 <b>Mode:</b> {_esc(mode)} | ⏱ {now_str} IST"
         )
         self.send_message_async(message)
 
@@ -182,8 +221,9 @@ class TelegramNotifier:
         now_str = now_ist().strftime("%H:%M:%S")
 
         message = (
-            f"🛡 <b>RISK FREE: SL MOVED TO BREAKEVEN</b>\n\n"
-            f"📊 <b>Instrument:</b> <b>{symbol}</b>\n"
+            f"🛡 <b>RISK FREE: SL MOVED TO BREAKEVEN</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📊 <b>Instrument:</b> <b>{_esc(symbol)}</b>\n"
             f"🛑 <b>New Exchange SL:</b> ₹{be_price:.2f} (Entry Price)\n"
             f"⚡ <b>Current LTP:</b> ₹{current_ltp:.2f}\n"
             f"🔒 <b>Downside Risk:</b> 0.0% (Risk Eliminated)\n"
@@ -218,15 +258,16 @@ class TelegramNotifier:
         mode_tag = "📝 PAPER" if mode == "PAPER" else "⚡ LIVE"
 
         message = (
-            f"{header}\n\n"
-            f"{trend_icon} <b>Contract:</b> <b>{symbol}</b>\n"
-            f"🧠 <b>Strategy:</b> <code>{strategy_label}</code>\n"
+            f"{header}\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{trend_icon} <b>Contract:</b> <b>{_esc(symbol)}</b>\n"
+            f"🧠 <b>Strategy:</b> <code>{_esc(strategy_label)}</code>\n"
             f"💵 <b>Entry:</b> ₹{entry_price:.2f} ➜ <b>Exit:</b> ₹{exit_price:.2f} ({pct_gain:+.1f}%)\n"
             f"📦 <b>Quantity:</b> {quantity}\n"
-            f"💰 <b>Gross P&L:</b> {gross_str}\n"
-            f"💸 <b>Charges & Tax:</b> -₹{total_charges:.2f}\n"
-            f"{trend_icon} <b>Net Realized P&L:</b> <code>{pnl_str}</code>\n"
-            f"📋 <b>Exit Reason:</b> {reason}\n"
+            f"💰 <b>Gross P&amp;L:</b> {gross_str}\n"
+            f"💸 <b>Charges &amp; Tax:</b> -₹{total_charges:,.2f}\n"
+            f"{trend_icon} <b>Net Realized P&amp;L:</b> <code>{pnl_str}</code>\n"
+            f"📋 <b>Exit Reason:</b> {_esc(reason)}\n"
             f"🏷 <b>Mode:</b> {mode_tag} | ⏱ <b>Time:</b> {now_str} IST"
         )
         self.send_message_async(message)
@@ -274,7 +315,7 @@ class TelegramNotifier:
         message = (
             f"🛑 <b>SYSTEM HEALTH ALERT: QUARANTINE TRIGGERED</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚠️ <b>Critical Violation:</b> <b>{reason}</b>\n\n"
+            f"⚠️ <b>Critical Violation:</b> <b>{_esc(reason)}</b>\n\n"
             f"📉 <b>Breach Metrics:</b>\n"
             f"  • Current Drawdown: <code>{curr_dd:.1f}%</code>\n"
             f"  • Consecutive Losses: <code>{consec_losses}</code>\n\n"
@@ -301,11 +342,11 @@ class TelegramNotifier:
         message = (
             f"🛡️ <b>AI SCAN COMPLETED: 0 Setups Qualified</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📊 <b>Session:</b> <code>{session_id}</code> (Scan #{scan_count})\n"
-            f"⏱ <b>Interval:</b> {interval_mins}m | <b>Provider:</b> {provider} ({model})\n"
-            f"🔍 <b>Evaluated:</b> <code>{stocks_evaluated}</code> eligible F&O stocks\n\n"
-            f"💡 <b>Market Regime & Decision:</b>\n"
-            f"<i>{reason}</i>\n\n"
+            f"📊 <b>Session:</b> <code>{_esc(session_id)}</code> (Scan #{scan_count})\n"
+            f"⏱ <b>Interval:</b> {interval_mins}m | <b>Provider:</b> {_esc(provider)} ({_esc(model)})\n"
+            f"🔍 <b>Evaluated:</b> <code>{stocks_evaluated}</code> eligible F&amp;O stocks\n\n"
+            f"💡 <b>Market Regime &amp; Decision:</b>\n"
+            f"<i>{_esc(reason)}</i>\n\n"
             f"💰 <b>Capital Status:</b> 100% Cash / Capital Protected.\n"
             f"⏱ <b>Timestamp:</b> {now_str} IST"
         )
@@ -336,8 +377,8 @@ class TelegramNotifier:
         message = (
             f"🚫 <b>SETUP REJECTED BY SAFETY ENGINE</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📌 <b>Stock:</b> <b>{symbol}</b> ({setup_type}{spot_str})\n"
-            f"⚠️ <b>Filter Rejection:</b>\n<i>{reason}</i>\n\n"
+            f"📌 <b>Stock:</b> <b>{_esc(symbol)}</b> ({_esc(setup_type)}{spot_str})\n"
+            f"⚠️ <b>Filter Rejection:</b>\n<i>{_esc(reason)}</i>\n\n"
             f"🛡️ <b>Safety Action:</b> Order aborted to protect capital against false breakouts.\n"
             f"⏱ <b>Timestamp:</b> {now_str} IST"
         )
@@ -359,9 +400,9 @@ class TelegramNotifier:
         message = (
             f"⚠️ <b>BROKER API ALERT: RATE LIMIT DETECTED</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🔌 <b>Endpoint:</b> <code>{endpoint}</code>\n"
+            f"🔌 <b>Endpoint:</b> <code>{_esc(endpoint)}</code>\n"
             f"🛑 <b>Broker Response:</b> HTTP 429 (Access rate limit exceeded)\n"
-            f"🛡️ <b>Automatic Safeguard:</b> Switched to cached quotes & WebSocket stream. Synthetic exits are blocked.\n"
+            f"🛡️ <b>Automatic Safeguard:</b> Switched to cached quotes &amp; WebSocket stream. Synthetic exits are blocked.\n"
             f"⏱ <b>Timestamp:</b> {now_str} IST"
         )
         self.send_message_async(message)
@@ -384,17 +425,127 @@ class TelegramNotifier:
 
         now_str = now_ist().strftime("%H:%M:%S")
         message = (
-            f"🚨 <b>EMERGENCY CIRCUIT BREAKER ACTIVATED</b>\n\n"
+            f"🚨 <b>EMERGENCY CIRCUIT BREAKER ACTIVATED</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"⚠️ <b>Action:</b> Panic switch triggered! All open positions liquidated at market.\n"
-            f"🛑 <b>Reason:</b> {reason}\n"
+            f"🛑 <b>Reason:</b> {_esc(reason)}\n"
             f"🔒 <b>State:</b> Trading Engine HALTED\n"
             f"⏱ <b>Timestamp:</b> {now_str} IST"
         )
         self.send_message_async(message)
 
-    def notify_eod_summary(self, state_mgr: Any, mode_override: Optional[str] = None):
+    def _query_stock_options_eod(self, storage: Any, ref_date: str) -> Dict[str, Any]:
+        """Collects Stock Options daily trades, open positions, and RS-VCP-OI counts for `ref_date`."""
+        result: Dict[str, Any] = {
+            "paper": {"trades": [], "gross": 0.0, "charges": 0.0, "net": 0.0, "wins": 0, "losses": 0, "open_count": 0, "open_upnl": 0.0},
+            "live": {"trades": [], "gross": 0.0, "charges": 0.0, "net": 0.0, "wins": 0, "losses": 0, "open_count": 0, "open_upnl": 0.0},
+            "rs_vcp_oi": {},
+        }
+        if not storage:
+            return result
+
+        db_path = getattr(storage, "db_path", None)
+        if db_path:
+            try:
+                with sqlite3.connect(db_path, check_same_thread=False) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute(
+                        """
+                        SELECT symbol, underlying, option_type, strike, quantity,
+                               entry_price, exit_price, gross_pnl, charges, net_pnl,
+                               exit_reason, is_paper, exit_time, created_at
+                        FROM stock_options_trades
+                        WHERE exit_time LIKE ? OR (COALESCE(exit_time, '') = '' AND created_at LIKE ?)
+                        ORDER BY exit_time ASC, rowid ASC
+                        """,
+                        (f"{ref_date}%", f"{ref_date}%"),
+                    ).fetchall()
+                    for r in rows:
+                        d = dict(r)
+                        bucket = result["paper"] if int(d.get("is_paper", 1) or 0) == 1 else result["live"]
+                        gross = float(d.get("gross_pnl") or 0.0)
+                        chg = float(d.get("charges") or 0.0)
+                        net = float(d.get("net_pnl") or (gross - chg))
+                        bucket["trades"].append(d)
+                        bucket["gross"] += gross
+                        bucket["charges"] += chg
+                        bucket["net"] += net
+                        if net > 0:
+                            bucket["wins"] += 1
+                        else:
+                            bucket["losses"] += 1
+
+                    # RS-VCP-OI gate telemetry (safe if table not created yet)
+                    tbl = conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name='rs_vcp_oi_decisions'"
+                    ).fetchone()
+                    if tbl:
+                        drows = conn.execute(
+                            """
+                            SELECT mode, decision, COUNT(*) as cnt
+                            FROM rs_vcp_oi_decisions
+                            WHERE timestamp LIKE ?
+                            GROUP BY mode, decision
+                            """,
+                            (f"{ref_date}%",),
+                        ).fetchall()
+                        for dr in drows:
+                            mode_k = str(dr["mode"] or "PAPER").upper()
+                            dec_k = str(dr["decision"] or "REJECTED").upper()
+                            result["rs_vcp_oi"].setdefault(mode_k, {"APPROVED": 0, "REJECTED": 0})
+                            result["rs_vcp_oi"][mode_k][dec_k] = int(dr["cnt"] or 0)
+            except Exception as e:
+                logger.error(f"[TELEGRAM] Error querying stock options EOD trades: {e}")
+
+        for key, is_paper in (("paper", True), ("live", False)):
+            try:
+                if hasattr(storage, "get_positions"):
+                    open_pos = storage.get_positions(is_paper=is_paper, open_only=True) or []
+                    result[key]["open_count"] = len(open_pos)
+                    result[key]["open_upnl"] = sum(float(p.get("unrealized_pnl") or 0.0) for p in open_pos)
+            except Exception as e:
+                logger.debug(f"[TELEGRAM] Error querying open stock positions ({key}): {e}")
+
+        return result
+
+    def _format_eod_bucket(self, title: str, trades: List[Dict[str, Any]], gross: float, charges: float, net: float, extra_lines: Optional[List[str]] = None) -> List[str]:
+        total = len(trades)
+        wins = sum(1 for t in trades if float(t.get("net_pnl") or 0.0) > 0)
+        losses = total - wins
+        winrate = (wins / total * 100.0) if total > 0 else 0.0
+        net_icon = "🟢" if net >= 0 else "🔴"
+        lines = [
+            title,
+            f"  • Trades: <b>{total}</b> ({wins}W / {losses}L • <code>{winrate:.0f}%</code>)",
+            f"  • Gross: <code>{_fmt_inr(gross, signed=True)}</code> | Charges: <code>-{_fmt_inr(charges)}</code>",
+            f"  • {net_icon} Net: <code>{_fmt_inr(net, signed=True)}</code>",
+        ]
+        for ex in (extra_lines or []):
+            lines.append(f"  • {ex}")
+        if trades:
+            lines.append("  <b>Recent Trades:</b>")
+            for t in trades[-8:]:
+                t_sym = _esc(t.get("symbol", "OPT"))
+                t_net = float(t.get("net_pnl") or 0.0)
+                t_icon = "✅" if t_net > 0 else "❌"
+                t_rsn = str(t.get("exit_reason") or "").strip()
+                rsn_short = f" <i>({_esc(t_rsn[:24])})</i>" if t_rsn else ""
+                lines.append(f"    {t_icon} <code>{t_sym}</code>: <code>{_fmt_inr(t_net, signed=True)}</code>{rsn_short}")
+        else:
+            lines.append("  <i>No trades closed today</i>")
+        return lines
+
+    def notify_eod_summary(
+        self,
+        state_mgr: Any,
+        mode_override: Optional[str] = None,
+        stock_storage: Optional[Any] = None,
+        date_str_override: Optional[str] = None,
+    ) -> Tuple[bool, str]:
         """
-        Sends clean, meaningful End of Day (EOD) Performance Reports.
+        Sends a clean, properly HTML-escaped End of Day (EOD) Performance Report
+        covering Index Options, Stock Options (Paper & Live), RS-VCP-OI gate counts,
+        and the Combined Day Total.
         """
         if not self.enabled:
             return False, "Telegram notifications disabled"
@@ -402,111 +553,176 @@ class TelegramNotifier:
         if hasattr(state_mgr, "check_and_perform_daily_rollover"):
             state_mgr.check_and_perform_daily_rollover()
 
-        date_str = now_ist().strftime("%d %b %Y")
-        now_str = now_ist().strftime("%H:%M:%S")
+        cur_ist = now_ist()
+        if date_str_override:
+            ref_date = str(date_str_override).strip()
+            try:
+                date_disp = datetime.datetime.strptime(ref_date, "%Y-%m-%d").strftime("%d %b %Y")
+            except ValueError:
+                date_disp = _esc(ref_date)
+        else:
+            ref_date = ist_date_str()
+            date_disp = cur_ist.strftime("%d %b %Y")
+        now_str = cur_ist.strftime("%H:%M:%S")
 
-        overall_success = True
-        overall_detail = "Reports sent successfully"
+        exec_mode = str(getattr(state_mgr, "execution_mode", "PAPER") or "PAPER").upper()
+        if mode_override:
+            exec_mode = str(mode_override).upper()
 
-        # Check which mode was active today
-        is_live_active = getattr(state_mgr, "execution_mode", "PAPER") == "REAL" or len(getattr(state_mgr, "completed_trades", [])) > 0
+        # --- Index Options (Live & Paper reported independently) ---
+        idx_live_trades = list(getattr(state_mgr, "completed_trades", []) or [])
+        idx_paper_trades = list(getattr(state_mgr, "paper_completed_trades", []) or [])
+        paper_status = str(getattr(state_mgr, "paper_agent_status", "IDLE") or "IDLE").upper()
 
-        
-        # 1. LIVE REPORT (if real trades were taken or mode is REAL)
-        if is_live_active:
-            trades = list(getattr(state_mgr, "completed_trades", []))
-            gross = float(getattr(state_mgr, "realized_pnl", 0.0))
-            brokerage = float(getattr(state_mgr, "total_brokerage", 0.0))
-            net = float(getattr(state_mgr, "net_pnl", gross - brokerage))
-            
-            rms = getattr(state_mgr, "broker_rms", {})
-            net_equity = float(rms.get("net", 0.0) or getattr(state_mgr, "equity", 0.0))
-            
-            total = len(trades)
-            wins = sum(1 for t in trades if float(t.get("net_pnl", 0.0)) > 0)
-            losses = sum(1 for t in trades if float(t.get("net_pnl", 0.0)) <= 0)
-            winrate = (wins / total * 100.0) if total > 0 else 0.0
+        show_idx_live = (exec_mode in ("REAL", "LIVE") or len(idx_live_trades) > 0) and mode_override != "PAPER"
+        show_idx_paper = (
+            paper_status == "RUNNING"
+            or len(idx_paper_trades) > 0
+            or exec_mode == "PAPER"
+            or mode_override == "PAPER"
+        )
 
-            net_icon = "🟢" if net >= 0 else "🔴"
-            net_prefix = "+" if net >= 0 else "-"
-            gross_prefix = "+" if gross >= 0 else "-"
+        comb_gross = 0.0
+        comb_charges = 0.0
+        comb_net = 0.0
+        comb_trades = 0
+        comb_wins = 0
 
-            trade_lines = []
-            for t in trades[-10:]:
-                t_sym = t.get("symbol", "OPT")
-                t_net = float(t.get("net_pnl", 0.0))
-                t_icon = "✅" if t_net >= 0 else "❌"
-                trade_lines.append(f"  {t_icon} <code>{t_sym}</code>: {t_net:+,.2f}")
-            breakdown = "\n".join(trade_lines) if trade_lines else "  <i>No positions executed today</i>"
-
-            msg = (
-                f"📊 <b>END OF DAY REPORT — {date_str}</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"🏷 <b>Mode:</b> ⚡ <b>REAL LIVE TRADING</b>\n"
-                f"🎯 <b>Result:</b> {wins}W / {losses}L (<code>{winrate:.0f}% Win Rate</code>)\n"
-                f"🔢 <b>Trades Taken:</b> {total}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"💰 <b>Gross P&L:</b> <code>{gross_prefix}₹{abs(gross):,.2f}</code>\n"
-                f"💸 <b>Brokerage & Taxes:</b> <code>-₹{brokerage:,.2f}</code>\n"
-                f"{net_icon} <b>Net Realized P&L:</b> <code>{net_prefix}₹{abs(net):,.2f}</code>\n\n"
-                f"💼 <b>Broker Net Balance:</b> ₹{net_equity:,.2f}\n\n"
-                f"📋 <b>Today's Trades:</b>\n{breakdown}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"⏱ <i>Generated at {now_str} IST</i>"
+        idx_sections: List[str] = []
+        if show_idx_live:
+            gross = float(getattr(state_mgr, "realized_pnl", 0.0) or 0.0)
+            brokerage = float(getattr(state_mgr, "total_brokerage", 0.0) or 0.0)
+            net = float(getattr(state_mgr, "net_pnl", gross - brokerage) or 0.0)
+            rms = getattr(state_mgr, "broker_rms", {}) or {}
+            net_eq = float(rms.get("net", 0.0) or getattr(state_mgr, "equity", 0.0) or 0.0)
+            idx_sections.extend(
+                self._format_eod_bucket(
+                    "⚡ <b>LIVE</b>", idx_live_trades, gross, brokerage, net,
+                    extra_lines=[f"Broker Net Balance: <code>{_fmt_inr(net_eq)}</code>"],
+                )
             )
-            res_live, det_live = self.send_message_sync(msg)
-            if not res_live:
-                overall_success = False
-                overall_detail = det_live
+            comb_gross += gross
+            comb_charges += brokerage
+            comb_net += net
+            comb_trades += len(idx_live_trades)
+            comb_wins += sum(1 for t in idx_live_trades if float(t.get("net_pnl") or 0.0) > 0)
 
-        # 2. PAPER REPORT (if paper mode or paper trades taken)
-        paper_trades = list(getattr(state_mgr, "paper_completed_trades", []))
-        paper_status = getattr(state_mgr, "paper_agent_status", "IDLE")
-        should_send_paper = (paper_status == "RUNNING" or len(paper_trades) > 0 or getattr(state_mgr, "execution_mode", "PAPER") == "PAPER" or mode_override == "PAPER")
-
-        if should_send_paper and not is_live_active:
-            paper_gross = float(getattr(state_mgr, "paper_realized_pnl", 0.0))
-            paper_brokerage = float(getattr(state_mgr, "paper_total_brokerage", 0.0))
-            paper_net = float(getattr(state_mgr, "paper_net_pnl", paper_gross - paper_brokerage))
-            paper_cap = float(getattr(state_mgr, "paper_capital", 50000.0))
-            paper_total = len(paper_trades)
-            paper_wins = sum(1 for t in paper_trades if float(t.get("net_pnl", 0.0)) > 0)
-            paper_losses = sum(1 for t in paper_trades if float(t.get("net_pnl", 0.0)) <= 0)
-            paper_winrate = (paper_wins / paper_total * 100.0) if paper_total > 0 else 0.0
-
-            net_icon = "🟢" if paper_net >= 0 else "🔴"
-            net_prefix = "+" if paper_net >= 0 else "-"
-            gross_prefix = "+" if paper_gross >= 0 else "-"
-
-            paper_lines = []
-            for t in paper_trades[-10:]:
-                t_sym = t.get("symbol", "OPT")
-                t_net = float(t.get("net_pnl", 0.0))
-                t_icon = "✅" if t_net >= 0 else "❌"
-                paper_lines.append(f"  {t_icon} <code>{t_sym}</code>: {t_net:+,.2f}")
-            paper_breakdown = "\n".join(paper_lines) if paper_lines else "  <i>No paper trades executed today</i>"
-
-            msg_paper = (
-                f"📊 <b>END OF DAY REPORT — {date_str}</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"🏷 <b>Mode:</b> 📝 <b>PAPER SIMULATION</b>\n"
-                f"🎯 <b>Result:</b> {paper_wins}W / {paper_losses}L (<code>{paper_winrate:.0f}% Win Rate</code>)\n"
-                f"🔢 <b>Trades Taken:</b> {paper_total}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"💰 <b>Gross P&L:</b> <code>{gross_prefix}₹{abs(paper_gross):,.2f}</code>\n"
-                f"💸 <b>Simulated Charges:</b> <code>-₹{paper_brokerage:,.2f}</code>\n"
-                f"{net_icon} <b>Net Realized P&L:</b> <code>{net_prefix}₹{abs(paper_net):,.2f}</code>\n\n"
-                f"💼 <b>Paper Capital:</b> ₹{paper_cap:,.2f}\n\n"
-                f"📋 <b>Today's Trades:</b>\n{paper_breakdown}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"⏱ <i>Generated at {now_str} IST</i>"
+        if show_idx_paper:
+            if idx_sections:
+                idx_sections.append("")
+            p_gross = float(getattr(state_mgr, "paper_realized_pnl", 0.0) or 0.0)
+            p_chg = float(getattr(state_mgr, "paper_total_brokerage", 0.0) or 0.0)
+            p_net = float(getattr(state_mgr, "paper_net_pnl", p_gross - p_chg) or 0.0)
+            p_cap = float(getattr(state_mgr, "paper_capital", 50000.0) or 0.0)
+            idx_sections.extend(
+                self._format_eod_bucket(
+                    "📝 <b>PAPER</b>", idx_paper_trades, p_gross, p_chg, p_net,
+                    extra_lines=[f"Paper Capital: <code>{_fmt_inr(p_cap)}</code>"],
+                )
             )
-            res_paper, det_paper = self.send_message_sync(msg_paper)
-            if not res_paper:
-                overall_success = False
-                overall_detail = det_paper
+            comb_gross += p_gross
+            comb_charges += p_chg
+            comb_net += p_net
+            comb_trades += len(idx_paper_trades)
+            comb_wins += sum(1 for t in idx_paper_trades if float(t.get("net_pnl") or 0.0) > 0)
 
-        return overall_success, overall_detail
+        # --- Stock Options (Live & Paper from SQLite) ---
+        storage = stock_storage if stock_storage is not None else getattr(self, "stock_storage", None)
+        so_data = self._query_stock_options_eod(storage, ref_date) if storage else None
+        so_sections: List[str] = []
+        rsvcp_lines: List[str] = []
+
+        if so_data is not None:
+            sl = so_data["live"]
+            if sl["trades"] or sl["open_count"] > 0 or exec_mode in ("REAL", "LIVE"):
+                extra = []
+                if sl["open_count"] > 0:
+                    extra.append(f"Open: <b>{sl['open_count']}</b> (uPnL: <code>{_fmt_inr(sl['open_upnl'], signed=True)}</code>)")
+                so_sections.extend(
+                    self._format_eod_bucket("⚡ <b>LIVE</b>", sl["trades"], sl["gross"], sl["charges"], sl["net"], extra_lines=extra)
+                )
+                comb_gross += sl["gross"]
+                comb_charges += sl["charges"]
+                comb_net += sl["net"]
+                comb_trades += len(sl["trades"])
+                comb_wins += sl["wins"]
+
+            sp = so_data["paper"]
+            if so_sections:
+                so_sections.append("")
+            extra_p = []
+            if sp["open_count"] > 0:
+                extra_p.append(f"Open: <b>{sp['open_count']}</b> (uPnL: <code>{_fmt_inr(sp['open_upnl'], signed=True)}</code>)")
+            so_sections.extend(
+                self._format_eod_bucket("📝 <b>PAPER</b>", sp["trades"], sp["gross"], sp["charges"], sp["net"], extra_lines=extra_p)
+            )
+            comb_gross += sp["gross"]
+            comb_charges += sp["charges"]
+            comb_net += sp["net"]
+            comb_trades += len(sp["trades"])
+            comb_wins += sp["wins"]
+
+            for m_key in sorted(so_data["rs_vcp_oi"].keys()):
+                counts = so_data["rs_vcp_oi"][m_key]
+                app_c = counts.get("APPROVED", 0)
+                rej_c = counts.get("REJECTED", 0)
+                rsvcp_lines.append(f"  • <code>{_esc(m_key)}</code>: ✅ {app_c} Approved | 🚫 {rej_c} Rejected")
+
+        # --- Assemble crisp unified HTML report ---
+        header = [
+            f"📊 <b>END OF DAY REPORT — {date_disp}</b>",
+            "━━━━━━━━━━━━━━━━━━━━━━━",
+        ]
+        parts: List[str] = list(header)
+        if idx_sections:
+            parts.append("📈 <b>INDEX OPTIONS</b>")
+            parts.extend(idx_sections)
+            parts.append("")
+        if so_sections:
+            parts.append("🎯 <b>STOCK OPTIONS</b>")
+            parts.extend(so_sections)
+            parts.append("")
+        if rsvcp_lines:
+            parts.append("🧠 <b>RS-VCP-OI GATE (TODAY)</b>")
+            parts.extend(rsvcp_lines)
+            parts.append("")
+
+        comb_losses = comb_trades - comb_wins
+        comb_wr = (comb_wins / comb_trades * 100.0) if comb_trades > 0 else 0.0
+        comb_icon = "🟢" if comb_net >= 0 else "🔴"
+        parts.extend([
+            "━━━━━━━━━━━━━━━━━━━━━━━",
+            "🧮 <b>COMBINED DAY TOTAL</b>",
+            f"  • Trades: <b>{comb_trades}</b> ({comb_wins}W / {comb_losses}L • <code>{comb_wr:.0f}%</code>)",
+            f"  • Gross: <code>{_fmt_inr(comb_gross, signed=True)}</code> | Charges: <code>-{_fmt_inr(comb_charges)}</code>",
+            f"  • {comb_icon} <b>Net P&amp;L:</b> <code>{_fmt_inr(comb_net, signed=True)}</code>",
+            "━━━━━━━━━━━━━━━━━━━━━━━",
+            f"⏱ <i>Generated at {now_str} IST</i>",
+        ])
+
+        full_msg = "\n".join(parts)
+        if len(full_msg) <= 3900:
+            return self.send_message_sync(full_msg)
+
+        # Clean 2-part split if very busy day exceeds Telegram size cap
+        msg_1 = "\n".join(header + ["📈 <b>INDEX OPTIONS</b>"] + (idx_sections or ["  <i>No index data</i>"]) + [f"\n⏱ <i>{now_str} IST (1/2)</i>"])
+        msg_2_body = ["🎯 <b>STOCK OPTIONS</b>"] + (so_sections or ["  <i>No stock options data</i>"])
+        if rsvcp_lines:
+            msg_2_body.extend(["", "🧠 <b>RS-VCP-OI GATE (TODAY)</b>"] + rsvcp_lines)
+        msg_2_body.extend([
+            "",
+            "━━━━━━━━━━━━━━━━━━━━━━━",
+            "🧮 <b>COMBINED DAY TOTAL</b>",
+            f"  • Trades: <b>{comb_trades}</b> ({comb_wins}W / {comb_losses}L • <code>{comb_wr:.0f}%</code>)",
+            f"  • Gross: <code>{_fmt_inr(comb_gross, signed=True)}</code> | Charges: <code>-{_fmt_inr(comb_charges)}</code>",
+            f"  • {comb_icon} <b>Net P&amp;L:</b> <code>{_fmt_inr(comb_net, signed=True)}</code>",
+            f"⏱ <i>Generated at {now_str} IST (2/2)</i>",
+        ])
+        ok1, det1 = self.send_message_sync(msg_1)
+        ok2, det2 = self.send_message_sync("\n".join(msg_2_body))
+        if ok1 and ok2:
+            return True, "Reports sent successfully"
+        return False, det2 if not ok2 else det1
 
     def notify_market_holiday(self, dt: Optional[datetime.datetime] = None, holiday_name: str = "Exchange Holiday"):
         """Dispatches 09:00 AM IST Telegram reminder on weekday exchange market holidays."""
@@ -518,12 +734,12 @@ class TelegramNotifier:
             f"🏖️ <b>MARKET HOLIDAY REMINDER</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📅 <b>Date:</b> {date_str}\n"
-            f"🎉 <b>Occasion:</b> <b>{holiday_name}</b>\n\n"
-            f"🏛️ <b>NSE & BSE markets are CLOSED today for trading.</b>\n\n"
+            f"🎉 <b>Occasion:</b> <b>{_esc(holiday_name)}</b>\n\n"
+            f"🏛️ <b>NSE &amp; BSE markets are CLOSED today for trading.</b>\n\n"
             f"🛡️ <b>Engine Status:</b>\n"
             f"  • Live Execution: ⏸️ PAUSED\n"
             f"  • Stock Options Radar: ⏸️ PAUSED\n"
-            f"  • Capital & Margin: 100% Protected\n\n"
+            f"  • Capital &amp; Margin: 100% Protected\n\n"
             f"Autonomous trade execution and intraday AI scanning will resume on the next official trading session.\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"⏱ <i>Dispatched at {now_str} IST</i>"
@@ -687,7 +903,7 @@ class TelegramBotController:
             return self._cmd_help()
         else:
             return (
-                f"❓ Unknown command: <code>{cmd}</code>\n\n"
+                f"❓ Unknown command: <code>{_esc(cmd)}</code>\n\n"
                 "Use /help to see all available remote commands."
             )
 
@@ -824,110 +1040,118 @@ class TelegramBotController:
 
     def _cmd_positions(self) -> str:
         open_pos = [p for p in self.state_mgr.positions.values() if p.is_open]
-        if not open_pos:
-            return "📭 <b>No active open positions.</b> Strategy is currently scanning for liquidity sweeps."
+        lines: List[str] = []
 
-        lines = ["📊 <b>ACTIVE OPEN POSITIONS:</b>\n"]
-        for p in open_pos:
-            ltp = p.current_ltp
-            pnl = (ltp - p.entry_price) * p.quantity
-            icon = "🟢" if pnl >= 0 else "🔴"
-            lines.append(
-                f"{icon} <b>{p.symbol}</b>\n"
-                f"   Qty: {p.quantity} | Entry: ₹{p.entry_price:.2f} | LTP: ₹{ltp:.2f}\n"
-                f"   SL: ₹{p.stop_loss:.2f} | TP1: ₹{p.target_1:.2f}\n"
-                f"   Unrealized P&L: <code>₹{pnl:+,.2f}</code>\n"
-            )
+        if open_pos:
+            lines.append("📈 <b>INDEX OPTIONS (ACTIVE):</b>")
+            for p in open_pos:
+                ltp = float(p.current_ltp or 0.0)
+                pnl = (ltp - float(p.entry_price or 0.0)) * int(p.quantity or 0)
+                icon = "🟢" if pnl >= 0 else "🔴"
+                lines.append(
+                    f"{icon} <b>{_esc(p.symbol)}</b>\n"
+                    f"   Qty: {p.quantity} | Entry: ₹{p.entry_price:.2f} | LTP: ₹{ltp:.2f}\n"
+                    f"   SL: ₹{p.stop_loss:.2f} | TP1: ₹{p.target_1:.2f}\n"
+                    f"   Unrealized P&amp;L: <code>{_fmt_inr(pnl, signed=True)}</code>\n"
+                )
 
-        # Include Stock Options positions
-        if self.orchestrator and hasattr(self.orchestrator, "stock_storage") and self.orchestrator.stock_storage:
+        # Include Stock Options positions even when Index positions are empty
+        if self.orchestrator and getattr(self.orchestrator, "stock_storage", None):
             try:
                 live_so = self.orchestrator.stock_storage.get_positions(is_paper=False, open_only=True)
                 if live_so:
-                    lines.append("\n⚡ <b>STOCK OPTIONS (LIVE):</b>")
+                    if lines:
+                        lines.append("")
+                    lines.append("⚡ <b>STOCK OPTIONS (LIVE):</b>")
                     for sp in live_so:
-                        pnl = float(sp.get("unrealized_pnl", 0.0))
+                        pnl = float(sp.get("unrealized_pnl", 0.0) or 0.0)
                         icon = "🟢" if pnl >= 0 else "🔴"
                         lines.append(
-                            f"{icon} <b>{sp.get('symbol')}</b> ({sp.get('option_type')})\n"
+                            f"{icon} <b>{_esc(sp.get('symbol'))}</b> ({_esc(sp.get('option_type'))})\n"
                             f"   Qty: {sp.get('quantity', 0)} | Entry: ₹{float(sp.get('entry_price', 0)):.2f} | LTP: ₹{float(sp.get('current_ltp', 0)):.2f}\n"
                             f"   SL: ₹{float(sp.get('stop_loss', 0)):.2f} | T1: ₹{float(sp.get('target_1', 0)):.2f}\n"
-                            f"   Unrealized P&L: <code>₹{pnl:+,.2f}</code>\n"
+                            f"   Unrealized P&amp;L: <code>{_fmt_inr(pnl, signed=True)}</code>\n"
                         )
                 paper_so = self.orchestrator.stock_storage.get_positions(is_paper=True, open_only=True)
                 if paper_so:
-                    lines.append("\n📝 <b>STOCK OPTIONS (PAPER):</b>")
+                    if lines:
+                        lines.append("")
+                    lines.append("📝 <b>STOCK OPTIONS (PAPER):</b>")
                     for sp in paper_so:
-                        pnl = float(sp.get("unrealized_pnl", 0.0))
+                        pnl = float(sp.get("unrealized_pnl", 0.0) or 0.0)
                         icon = "🟢" if pnl >= 0 else "🔴"
                         lines.append(
-                            f"{icon} <b>{sp.get('symbol')}</b> ({sp.get('option_type')})\n"
+                            f"{icon} <b>{_esc(sp.get('symbol'))}</b> ({_esc(sp.get('option_type'))})\n"
                             f"   Qty: {sp.get('quantity', 0)} | Entry: ₹{float(sp.get('entry_price', 0)):.2f} | LTP: ₹{float(sp.get('current_ltp', 0)):.2f}\n"
                             f"   SL: ₹{float(sp.get('stop_loss', 0)):.2f} | T1: ₹{float(sp.get('target_1', 0)):.2f}\n"
-                            f"   Unrealized P&L: <code>₹{pnl:+,.2f}</code>\n"
+                            f"   Unrealized P&amp;L: <code>{_fmt_inr(pnl, signed=True)}</code>\n"
                         )
             except Exception as e:
                 logger.error(f"[TELEGRAM_BOT] Error fetching stock options positions: {e}")
 
-        return "\n".join(lines)
+        if not lines:
+            return "📭 <b>No active open positions.</b> Engine is scanning for qualified setups."
+
+        return "📊 <b>ACTIVE OPEN POSITIONS</b>\n━━━━━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines)
 
     def _cmd_trades(self) -> str:
-        real_trades = list(getattr(self.state_mgr, "completed_trades", []))
-        paper_trades = list(getattr(self.state_mgr, "paper_completed_trades", []))
+        real_trades = list(getattr(self.state_mgr, "completed_trades", []) or [])
+        paper_trades = list(getattr(self.state_mgr, "paper_completed_trades", []) or [])
+        lines: List[str] = []
 
-        if not real_trades and not paper_trades:
-            return "📝 <b>No trades completed yet today (Neither Real nor Paper).</b>"
-
-        lines = []
         if real_trades:
-            lines.append("⚡ <b>REAL LIVE TRADES TODAY:</b>")
+            lines.append("⚡ <b>INDEX OPTIONS (LIVE TODAY):</b>")
             for t in real_trades[-5:]:
-                net = float(t.get("net_pnl", 0.0))
+                net = float(t.get("net_pnl", 0.0) or 0.0)
                 icon = "🟢" if net >= 0 else "🔴"
                 lines.append(
-                    f"{icon} <b>{t.get('symbol')}</b>\n"
-                    f"   Entry: ₹{t.get('entry_price', 0):.2f} ➔ Exit: ₹{t.get('exit_price', 0):.2f} (Qty: {t.get('quantity', 0)})\n"
-                    f"   Gross: ₹{t.get('gross_pnl', 0):+,.2f} | Charges: -₹{t.get('total_charges', 0):.2f}\n"
-                    f"   Net P&L: <code>₹{net:+,.2f}</code>"
+                    f"{icon} <b>{_esc(t.get('symbol'))}</b>\n"
+                    f"   Entry: ₹{float(t.get('entry_price', 0)):.2f} ➔ Exit: ₹{float(t.get('exit_price', 0)):.2f} (Qty: {t.get('quantity', 0)})\n"
+                    f"   Gross: {_fmt_inr(t.get('gross_pnl', 0), signed=True)} | Charges: -₹{float(t.get('total_charges', 0)):,.2f}\n"
+                    f"   Net P&amp;L: <code>{_fmt_inr(net, signed=True)}</code>"
                 )
             lines.append("")
 
         if paper_trades:
-            lines.append("📝 <b>PAPER TRADES TODAY:</b>")
+            lines.append("📝 <b>INDEX OPTIONS (PAPER TODAY):</b>")
             for t in paper_trades[-5:]:
-                net = float(t.get("net_pnl", 0.0))
+                net = float(t.get("net_pnl", 0.0) or 0.0)
                 icon = "🟢" if net >= 0 else "🔴"
                 lines.append(
-                    f"{icon} <b>{t.get('symbol')}</b>\n"
-                    f"   Entry: ₹{t.get('entry_price', 0):.2f} ➔ Exit: ₹{t.get('exit_price', 0):.2f} (Qty: {t.get('quantity', 0)})\n"
-                    f"   Gross: ₹{t.get('gross_pnl', 0):+,.2f} | Charges: -₹{t.get('total_charges', 0):.2f}\n"
-                    f"   Net P&L: <code>₹{net:+,.2f}</code>"
+                    f"{icon} <b>{_esc(t.get('symbol'))}</b>\n"
+                    f"   Entry: ₹{float(t.get('entry_price', 0)):.2f} ➔ Exit: ₹{float(t.get('exit_price', 0)):.2f} (Qty: {t.get('quantity', 0)})\n"
+                    f"   Gross: {_fmt_inr(t.get('gross_pnl', 0), signed=True)} | Charges: -₹{float(t.get('total_charges', 0)):,.2f}\n"
+                    f"   Net P&amp;L: <code>{_fmt_inr(net, signed=True)}</code>"
                 )
 
-        # Include Stock Options Trades
-        if self.orchestrator and hasattr(self.orchestrator, "stock_storage") and self.orchestrator.stock_storage:
+        # Include Stock Options Trades even when Index trades are empty
+        if self.orchestrator and getattr(self.orchestrator, "stock_storage", None):
             try:
                 so_live = self.orchestrator.stock_storage.get_trades(is_paper=False, limit=5)
                 if so_live:
-                    lines.append("\n⚡ <b>STOCK OPTIONS (LIVE TRADES):</b>")
+                    if lines:
+                        lines.append("")
+                    lines.append("⚡ <b>STOCK OPTIONS (LIVE RECENT):</b>")
                     for t in so_live:
-                        net = float(t.get("net_pnl", 0.0))
+                        net = float(t.get("net_pnl", 0.0) or 0.0)
                         icon = "🟢" if net >= 0 else "🔴"
                         lines.append(
-                            f"{icon} <b>{t.get('symbol')}</b>\n"
+                            f"{icon} <b>{_esc(t.get('symbol'))}</b>\n"
                             f"   Entry: ₹{float(t.get('entry_price', 0)):.2f} ➔ Exit: ₹{float(t.get('exit_price', 0)):.2f} (Qty: {t.get('quantity', 0)})\n"
-                            f"   Net P&L: <code>₹{net:+,.2f}</code> ({t.get('exit_reason', 'Closed')})"
+                            f"   Net P&amp;L: <code>{_fmt_inr(net, signed=True)}</code> ({_esc(t.get('exit_reason', 'Closed'))})"
                         )
                 so_paper = self.orchestrator.stock_storage.get_trades(is_paper=True, limit=5)
                 if so_paper:
-                    lines.append("\n📝 <b>STOCK OPTIONS (PAPER TRADES):</b>")
+                    if lines:
+                        lines.append("")
+                    lines.append("📝 <b>STOCK OPTIONS (PAPER RECENT):</b>")
                     for t in so_paper:
-                        net = float(t.get("net_pnl", 0.0))
+                        net = float(t.get("net_pnl", 0.0) or 0.0)
                         icon = "🟢" if net >= 0 else "🔴"
                         lines.append(
-                            f"{icon} <b>{t.get('symbol')}</b>\n"
+                            f"{icon} <b>{_esc(t.get('symbol'))}</b>\n"
                             f"   Entry: ₹{float(t.get('entry_price', 0)):.2f} ➔ Exit: ₹{float(t.get('exit_price', 0)):.2f} (Qty: {t.get('quantity', 0)})\n"
-                            f"   Net P&L: <code>₹{net:+,.2f}</code> ({t.get('exit_reason', 'Closed')})"
+                            f"   Net P&amp;L: <code>{_fmt_inr(net, signed=True)}</code> ({_esc(t.get('exit_reason', 'Closed'))})"
                         )
             except Exception as e:
                 logger.error(f"[TELEGRAM_BOT] Error fetching stock options trades: {e}")
@@ -935,11 +1159,14 @@ class TelegramBotController:
         if not lines:
             return "📝 <b>No trades completed yet today (Neither Index nor Stock Options).</b>"
 
-        return "\n".join(lines)
+        return "📋 <b>TRADES LEDGER</b>\n━━━━━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines)
 
     def _cmd_eod(self) -> str:
-        self.notifier.notify_eod_summary(self.state_mgr)
-        return "📬 <i>End of Day (EOD) Report dispatched above!</i>"
+        stock_storage = getattr(self.orchestrator, "stock_storage", None) if self.orchestrator else None
+        ok, detail = self.notifier.notify_eod_summary(self.state_mgr, stock_storage=stock_storage)
+        if ok:
+            return "📬 <i>End of Day (EOD) Report dispatched above!</i>"
+        return f"⚠️ <b>EOD Report Error:</b> <code>{_esc(detail)}</code>"
 
     def _cmd_start(self, args: List[str]) -> str:
         # If emergency panic was active, clear panic and reset daily risk circuit breaker
@@ -971,14 +1198,14 @@ class TelegramBotController:
                         return (
                             f"⛔ <b>CANNOT START REAL TRADING AGENT</b>\n\n"
                             f"Failed to verify live RMS balance with Angel One:\n"
-                            f"<code>{err}</code>\n\n"
+                            f"<code>{_esc(err)}</code>\n\n"
                             f"Live trading cannot be armed without active broker margin confirmation."
                         )
                 except Exception as e:
                     logger.error(f"[TELEGRAM_BOT] Exception refreshing RMS: {e}")
                     return (
                         f"⛔ <b>CANNOT START REAL TRADING AGENT</b>\n\n"
-                        f"Broker RMS verification error: <code>{e}</code>"
+                        f"Broker RMS verification error: <code>{_esc(e)}</code>"
                     )
 
             # 2. Get minimum capital requirement
@@ -1065,7 +1292,7 @@ class TelegramBotController:
                 f"Automated AI scans will run continuously and alert you here on breakouts."
             )
         except Exception as e:
-            return f"❌ Failed to start scanner: <code>{e}</code>"
+            return f"❌ Failed to start scanner: <code>{_esc(e)}</code>"
 
     def _stop_scanner_cmd(self) -> str:
         if not self.orchestrator or not hasattr(self.orchestrator, "intraday_scanner") or not self.orchestrator.intraday_scanner:
@@ -1077,7 +1304,7 @@ class TelegramBotController:
             self._run_async(scanner.stop(), timeout=5.0)
             return "⏸️ <b>Stock Options Radar STOPPED.</b> Background scanning paused."
         except Exception as e:
-            return f"❌ Failed to stop scanner: <code>{e}</code>"
+            return f"❌ Failed to stop scanner: <code>{_esc(e)}</code>"
 
     def _execute_manual_scan(self) -> str:
         if not self.orchestrator or not hasattr(self.orchestrator, "intraday_scanner") or not self.orchestrator.intraday_scanner:
@@ -1096,11 +1323,11 @@ class TelegramBotController:
                 if cands:
                     lines = [f"🎯 <b>AI SCAN COMPLETED: {len(cands)} Setup(s) Found!</b>\n"]
                     for c in cands:
-                        sym = c.get("symbol")
-                        bias = c.get("bias")
+                        sym = _esc(c.get("symbol"))
+                        bias = _esc(c.get("bias"))
                         pc = c.get("primary_contract", {})
-                        stk = pc.get("strike_price")
-                        typ = pc.get("option_type")
+                        stk = _esc(pc.get("strike_price"))
+                        typ = _esc(pc.get("option_type"))
                         prem = float(pc.get("indicative_premium") or 0.0)
                         tech = c.get("technical", {})
                         trig = float(tech.get("entry_trigger") or 0.0)
@@ -1109,16 +1336,16 @@ class TelegramBotController:
                     return "\n".join(lines)
                 else:
                     reason = scan_data.get("no_trade_reason") or "No setups met the institutional filter criteria."
-                    return f"⚖️ <b>Scan Complete: 0 Trades Qualified</b>\n\nReason: <i>{reason}</i>\n🛡️ Capital is 100% preserved."
+                    return f"⚖️ <b>Scan Complete: 0 Trades Qualified</b>\n\nReason: <i>{_esc(reason)}</i>\n🛡️ Capital is 100% preserved."
             elif status == "gated":
-                return f"⏸️ <b>Scan Gated:</b> {res.get('message', 'Market consolidated.')}"
+                return f"⏸️ <b>Scan Gated:</b> {_esc(res.get('message', 'Market consolidated.'))}"
             elif status == "outside_session":
-                return f"⏰ <b>Outside Trading Session:</b> {res.get('message', 'Active 09:00 - 15:00 IST.')}"
+                return f"⏰ <b>Outside Trading Session:</b> {_esc(res.get('message', 'Active 09:00 - 15:00 IST.'))}"
             else:
-                return f"⚠️ <b>Scan Notice:</b> {res.get('message', status)}"
+                return f"⚠️ <b>Scan Notice:</b> {_esc(res.get('message', status))}"
         except Exception as e:
             logger.error(f"[TELEGRAM_BOT] Manual scan failed: {e}")
-            return f"❌ <b>Scan Failed:</b> <code>{str(e)[:150]}</code>"
+            return f"❌ <b>Scan Failed:</b> <code>{_esc(str(e)[:150])}</code>"
 
     def _get_scanner_status_msg(self) -> str:
         if not self.orchestrator or not hasattr(self.orchestrator, "intraday_scanner") or not self.orchestrator.intraday_scanner:
@@ -1177,16 +1404,24 @@ class TelegramBotController:
                     is_paper=(self.state_mgr.execution_mode == "PAPER")
                 )
 
-        # Also square off Stock Options live positions
+        # Also square off Stock Options live positions and stop paper agent cleanly
         so_positions = 0
-        if self.orchestrator and hasattr(self.orchestrator, "stock_live_agent") and self.orchestrator.stock_live_agent:
+        if self.orchestrator and getattr(self.orchestrator, "stock_live_agent", None):
             try:
-                res = self.orchestrator.stock_live_agent.emergency_kill_switch()
-                so_positions = res.get("closed_positions", 0)
-                if hasattr(self.orchestrator, "stock_paper_agent") and self.orchestrator.stock_paper_agent:
-                    self.orchestrator.stock_paper_agent.is_running = False
+                kill_res = self.orchestrator.stock_live_agent.emergency_kill_switch()
+                if asyncio.iscoroutine(kill_res):
+                    res = self._run_async(kill_res, timeout=15.0)
+                else:
+                    res = kill_res
+                if isinstance(res, dict):
+                    so_positions = int(res.get("closed_positions", 0) or 0)
             except Exception as e:
                 logger.error(f"[TELEGRAM_BOT] Stock options emergency kill error: {e}")
+        if self.orchestrator and getattr(self.orchestrator, "stock_paper_agent", None):
+            try:
+                self.orchestrator.stock_paper_agent.stop()
+            except Exception as e:
+                logger.error(f"[TELEGRAM_BOT] Stock options paper stop error: {e}")
 
         return (
             f"🚨 <b>EMERGENCY SQUARE-OFF COMPLETE!</b>\n"
@@ -1218,7 +1453,7 @@ class TelegramBotController:
         today_desc = get_holiday_description(now)
 
         if is_today_holiday:
-            today_badge = f"🏖️ <b>CLOSED</b> ({today_desc})"
+            today_badge = f"🏖️ <b>CLOSED</b> ({_esc(today_desc)})"
         elif now.weekday() >= 5:
             today_badge = "🏖️ <b>CLOSED</b> (Weekend)"
         else:
@@ -1229,7 +1464,7 @@ class TelegramBotController:
         for h in upcoming:
             d_obj = datetime.datetime.strptime(h["date"], "%Y-%m-%d")
             d_fmt = d_obj.strftime("%d-%b-%Y (%a)")
-            up_lines.append(f"• <b>{d_fmt}</b>: {h['description']}")
+            up_lines.append(f"• <b>{d_fmt}</b>: {_esc(h['description'])}")
 
         up_text = "\n".join(up_lines) if up_lines else "No upcoming holidays recorded."
 

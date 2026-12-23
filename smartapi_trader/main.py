@@ -154,6 +154,8 @@ class TradingOrchestrator:
         from smartapi_trader.stock_options.routes import so_ctx
 
         self.stock_storage = StockOptionsStorage()
+        if self.notifier:
+            self.notifier.stock_storage = self.stock_storage
         self.stock_universe = StockUniverseManager()
         self.stock_market_data = StockMarketDataService(self.stock_universe, self.smart_api)
         
@@ -202,6 +204,17 @@ class TradingOrchestrator:
         so_ctx.notifier = self.notifier
         from smartapi_trader.stock_options.routes import bind_dispatch_callbacks
         bind_dispatch_callbacks()
+
+        # Causal RS-VCP-OI Index Options Shadow Bridge (PAPER shadow logging only; never submits orders)
+        from smartapi_trader.strategy.rs_vcp_oi.index_runner import IndexRSVCPShadowBridge
+        self.index_rs_vcp_bridge = IndexRSVCPShadowBridge(
+            symbols_config=self.symbols,
+            instrument_loader=self.instrument_loader,
+            auth_manager=self.auth_manager,
+            shadow_db_path=self.stock_storage.db_path,
+            mode="INDEX_PAPER",
+        )
+        self.event_bus.subscribe(EventType.BAR, self.index_rs_vcp_bridge.on_bar)
 
     def _notify_regulatory_sync_if_any(self, idx_changes: Optional[Dict[str, Any]] = None, fo_changes: Optional[Dict[str, Any]] = None):
         """Dispatches an institutional Telegram alert if SEBI or NSE circular changes are detected."""
@@ -423,7 +436,7 @@ class TradingOrchestrator:
                     if last_sent_date != now_str:
                         logger.info(f"[EOD] Triggering automated Telegram EOD session report at {now.strftime('%H:%M:%S')} IST...")
                         if self.notifier:
-                            self.notifier.notify_eod_summary(self.state_mgr)
+                            self.notifier.notify_eod_summary(self.state_mgr, stock_storage=self.stock_storage)
                         last_sent_date = now_str
             except asyncio.CancelledError:
                 break
@@ -462,6 +475,8 @@ class TradingOrchestrator:
                         self.stream_client.subscribe(token=f_tok, symbol=f_sym, exchange=f_exch, mode=2)
                         if hasattr(self.strategy, "register_index_future_token"):
                             self.strategy.register_index_future_token(sym_name, f_tok)
+                        if hasattr(self, "index_rs_vcp_bridge") and self.index_rs_vcp_bridge:
+                            self.index_rs_vcp_bridge.register_future_token(sym_name, f_tok)
                         logger.info(f"[ORCHESTRATOR] 📊 Subscribed to Index Future {f_sym} ({f_tok}) for real volume footprint.")
                 except Exception as fe:
                     logger.debug(f"[ORCHESTRATOR] Index Future subscription skipped for {sym_name}: {fe}")

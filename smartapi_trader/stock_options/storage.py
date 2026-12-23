@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional
 from smartapi_trader.utils.logger import logger
 from smartapi_trader.utils.charges import calculate_option_charges
+from smartapi_trader.utils.tz import ist_date_str, now_ist
 
 
 class StockOptionsStorage:
@@ -766,7 +767,7 @@ class StockOptionsStorage:
     def get_stopped_out_underlyings_today(self, date_str: Optional[str] = None) -> List[str]:
         """Returns list of underlying stock symbols that took a losing stop-loss exit today."""
         if not date_str:
-            date_str = datetime.now().strftime("%Y-%m-%d")
+            date_str = ist_date_str()
         try:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
@@ -784,8 +785,8 @@ class StockOptionsStorage:
     def get_recent_exits_within_minutes(self, minutes: float = 90.0, date_str: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns list of underlying stock symbols and their exit times for trades closed in the last N minutes."""
         if not date_str:
-            date_str = datetime.now().strftime("%Y-%m-%d")
-        now = datetime.now()
+            date_str = ist_date_str()
+        now = now_ist().replace(tzinfo=None)
         results = []
         try:
             with self._get_connection() as conn:

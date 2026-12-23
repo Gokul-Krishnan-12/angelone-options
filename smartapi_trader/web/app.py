@@ -1199,7 +1199,8 @@ async def send_telegram_eod():
     if not ctx.notifier or not ctx.state_manager:
         raise HTTPException(status_code=503, detail="State manager or notifier not initialized")
     
-    success, detail = ctx.notifier.notify_eod_summary(ctx.state_manager)
+    stock_storage = getattr(ctx.orchestrator, "stock_storage", None) if ctx.orchestrator else None
+    success, detail = ctx.notifier.notify_eod_summary(ctx.state_manager, stock_storage=stock_storage)
     if success:
         return {"status": "success", "message": "End of Day (EOD) performance report dispatched to Telegram."}
     else:
