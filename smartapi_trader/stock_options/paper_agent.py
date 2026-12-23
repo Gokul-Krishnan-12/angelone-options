@@ -436,6 +436,21 @@ class StockOptionsPaperAgent:
                             age = max(0.0, time.time() - float(q["timestamp"]))
                             if age <= 15.0 and float(q.get("ltp", 0) or 0) > 0:
                                 current_ltp = float(q["ltp"])
+                                try:
+                                    bar_min = cur_ist.strftime("%Y-%m-%d %H:%M")
+                                    if hasattr(self.storage, "save_option_bar_1m"):
+                                        self.storage.save_option_bar_1m(
+                                            symbol=sym,
+                                            bar_minute=bar_min,
+                                            bid=float(q.get("best_bid", 0.0) or 0.0),
+                                            ask=float(q.get("best_ask", 0.0) or 0.0),
+                                            ltp=current_ltp,
+                                            volume=int(q.get("volume", 0) or 0),
+                                            oi=int(q.get("oi", q.get("open_interest", 0)) or 0),
+                                            is_gap=False,
+                                        )
+                                except Exception as bar_err:
+                                    logger.debug(f"[PAPER_AGENT] option_bars_1m save error for {sym}: {bar_err}")
                     else:
                         is_synthetic = not (tok and str(tok).isdigit())
                         current_ltp = self.market_data.get_option_ltp(
@@ -453,6 +468,14 @@ class StockOptionsPaperAgent:
                 if sym not in self._stale_alerted_symbols:
                     logger.warning(f"[PAPER_AGENT] Stale/missing quote for open position {sym}; keeping open and retrying.")
                     self._stale_alerted_symbols.add(sym)
+                try:
+                    if hasattr(self.storage, "save_option_bar_1m"):
+                        self.storage.save_option_bar_1m(
+                            symbol=sym, bar_minute=cur_ist.strftime("%Y-%m-%d %H:%M"),
+                            bid=0.0, ask=0.0, ltp=0.0, volume=0, oi=0, is_gap=True,
+                        )
+                except Exception:
+                    pass
                 updated_list.append(pos)
                 continue
             self._stale_alerted_symbols.discard(sym)
@@ -581,7 +604,7 @@ class StockOptionsPaperAgent:
                 except Exception:
                     pass
 
-            max_stagnation_mins = float(self.storage.get_setting("stock_options_max_holding_mins") or 45.0)
+            max_stagnation_mins = float(self.storage.get_setting("stock_options_max_holding_mins") or 120.0)
             if holding_mins >= max_stagnation_mins and unrealized_pnl_pct <= 1.0:
                 logger.info(
                     f"[PAPER_AGENT] ⏳ STAGNATION EXIT (Time-Decay Guard): {sym} held for {int(holding_mins)}m "
