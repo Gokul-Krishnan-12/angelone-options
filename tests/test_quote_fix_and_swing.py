@@ -157,9 +157,10 @@ class TestSwingSubsystem(unittest.TestCase):
           <table>
             <thead><tr><th></th><th>Sep 2025</th><th>Dec 2025</th><th>Mar 2026</th><th>Jun 2026</th><th>Sep 2026</th></tr></thead>
             <tbody>
-              <tr><td>Sales</td><td>1000</td><td>1050</td><td>1100</td><td>1150</td><td>1250</td></tr>
+              <tr><td><button class="button-plain">Sales&nbsp;+</button></td><td>1000</td><td>1050</td><td>1100</td><td>1150</td><td>1250</td></tr>
+              <tr><td>YoY Sales growth</td><td>+2%</td><td>+5%</td><td>+10%</td><td>+14%</td><td>+25%</td></tr>
               <tr><td>OPM %</td><td>20%</td><td>21%</td><td>21%</td><td>22%</td><td>23%</td></tr>
-              <tr><td>Net Profit</td><td>100</td><td>110</td><td>115</td><td>120</td><td>135</td></tr>
+              <tr><td><button class="button-plain">Net Profit&nbsp;+</button></td><td>100</td><td>110</td><td>115</td><td>120</td><td>135</td></tr>
               <tr><td>EPS in Rs</td><td>10</td><td>11</td><td>11.5</td><td>12</td><td>13.5</td></tr>
             </tbody>
           </table>

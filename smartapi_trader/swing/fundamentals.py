@@ -105,20 +105,19 @@ def _parse_screener_quarterly_results(html: str) -> Dict[str, Any]:
     res["latest_quarter"] = q_labels[-1]
     res["quarters_parsed"] = len(q_labels)
 
-    def _extract_row(label_re: str) -> List[Optional[float]]:
-        row_m = re.search(
-            r"<tr[^>]*>\s*<td[^>]*>[^<]*(?:" + label_re + r").*?</tr>",
-            sec,
-            re.S | re.I,
-        )
-        if not row_m:
-            return []
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", row_m.group(0), re.S | re.I)
-        vals = []
-        for c in cells[1:]:
-            txt = re.sub(r"<.*?>", "", c).strip()
-            vals.append(_to_float(txt))
-        return vals
+    def _parse_table_rows(section_html: str) -> Dict[str, List[Optional[float]]]:
+        parsed: Dict[str, List[Optional[float]]] = {}
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", section_html, re.S | re.I):
+            cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S | re.I)
+            if len(cells) < 2:
+                continue
+            label = re.sub(r"<[^>]+>|&nbsp;|\+|\s+", " ", cells[0]).strip().lower()
+            vals = [_to_float(re.sub(r"<[^>]+>|&nbsp;", "", c).strip()) for c in cells[1:]]
+            if label and label not in parsed:
+                parsed[label] = vals
+        return parsed
+
+    rows = _parse_table_rows(sec)
 
     def _growth(vals: List[Optional[float]], lag: int) -> Optional[float]:
         if len(vals) <= lag:
@@ -130,23 +129,27 @@ def _parse_screener_quarterly_results(html: str) -> Dict[str, Any]:
             return 100.0  # Turnaround to profit
         return round(((cur - prev) / abs(prev)) * 100.0, 1)
 
-    sales = _extract_row(r"Sales|Revenue")
+    sales = rows.get("sales") or rows.get("revenue") or []
     if sales:
         res["sales_cr"] = sales[-1]
         res["sales_qoq_pct"] = _growth(sales, 1)
         res["sales_yoy_pct"] = _growth(sales, 4)
 
-    np_vals = _extract_row(r"Net Profit")
+    # Fallback directly to Screener's own YoY Sales growth % row if <5 quarters exist
+    if res["sales_yoy_pct"] is None and rows.get("yoy sales growth"):
+        res["sales_yoy_pct"] = rows["yoy sales growth"][-1]
+
+    np_vals = rows.get("net profit") or []
     if np_vals:
         res["net_profit_cr"] = np_vals[-1]
         res["profit_qoq_pct"] = _growth(np_vals, 1)
         res["profit_yoy_pct"] = _growth(np_vals, 4)
 
-    opm = _extract_row(r"OPM\s*%?")
+    opm = rows.get("opm %") or rows.get("opm") or []
     if opm:
         res["opm_pct"] = opm[-1]
 
-    eps = _extract_row(r"EPS in Rs")
+    eps = rows.get("eps in rs") or rows.get("eps") or []
     if eps:
         res["eps"] = eps[-1]
         res["eps_yoy_pct"] = _growth(eps, 4)
@@ -161,20 +164,22 @@ def _parse_screener_debt_equity(html: str) -> Optional[float]:
         return None
     sec = sec_m.group(1)
 
-    def _last_val(label_re: str) -> Optional[float]:
-        rm = re.search(r"<tr[^>]*>\s*<td[^>]*>[^<]*(?:" + label_re + r").*?</tr>", sec, re.S | re.I)
-        if not rm:
-            return None
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", rm.group(0), re.S | re.I)
-        for c in reversed(cells[1:]):
-            v = _to_float(re.sub(r"<.*?>", "", c).strip())
-            if v is not None:
-                return v
+    def _last_val(target_label: str) -> Optional[float]:
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", sec, re.S | re.I):
+            cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S | re.I)
+            if len(cells) < 2:
+                continue
+            label = re.sub(r"<[^>]+>|&nbsp;|\+|\s+", " ", cells[0]).strip().lower()
+            if label == target_label:
+                for c in reversed(cells[1:]):
+                    v = _to_float(re.sub(r"<[^>]+>|&nbsp;", "", c).strip())
+                    if v is not None:
+                        return v
         return None
 
-    borrow = _last_val(r"Borrowings")
-    eq_cap = _last_val(r"Equity Capital")
-    reserves = _last_val(r"Reserves")
+    borrow = _last_val("borrowings")
+    eq_cap = _last_val("equity capital")
+    reserves = _last_val("reserves")
     if borrow is not None and eq_cap is not None and reserves is not None:
         net_worth = eq_cap + reserves
         if net_worth > 0:
