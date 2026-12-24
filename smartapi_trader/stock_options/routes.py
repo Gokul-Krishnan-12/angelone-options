@@ -744,10 +744,19 @@ async def get_rs_vcp_oi_status(limit: int = 50):
     runner = RSVCPShadowRunner(db_path=db_p)
     paper_enforced = bool(so_ctx.storage.get_setting("enforce_rs_vcp_oi_paper", False)) if so_ctx.storage else False
     live_enforced = bool(so_ctx.storage.get_setting("enforce_rs_vcp_oi_live", True)) if so_ctx.storage else True
+    index_shadow = None
+    try:
+        from smartapi_trader.web.app import ctx
+        bridge = getattr(ctx.orchestrator, "index_rs_vcp_bridge", None) if ctx.orchestrator else None
+        if bridge and hasattr(bridge, "get_status"):
+            index_shadow = bridge.get_status()
+    except Exception:
+        pass
     return {
         "status": "success",
         "paper_gate_enforced": paper_enforced,
         "live_gate_enforced": live_enforced,
+        "index_shadow": index_shadow,
         **runner.get_summary(limit=limit),
     }
 

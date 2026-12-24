@@ -1,36 +1,121 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 :root {
-  /* Minimalist Warm Obsidian / Burnt Orange Theme */
-  --bg-dark: #121110;
-  --bg-dark-card: #191816;
-  --bg-surface-elevated: #211f1d;
-  --bg-surface-hover: #292724;
+  /* Institutional Deep Slate / Electric Cyan & Emerald Quant Terminal Theme */
+  --bg-dark: #090d16;
+  --bg-dark-card: #101726;
+  --bg-surface-elevated: #162033;
+  --bg-surface-hover: #1d2a42;
 
-  --border-light: rgba(255, 255, 255, 0.06);
-  --border-medium: rgba(255, 255, 255, 0.1);
-  --border-accent: rgba(237, 76, 34, 0.3);
+  --border-light: rgba(148, 163, 184, 0.14);
+  --border-medium: rgba(148, 163, 184, 0.24);
+  --border-accent: rgba(56, 189, 248, 0.38);
 
-  --text-main: #f5f5f0;
-  --text-muted: #8e8780;
-  --text-dim: #5c5650;
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --text-dim: #64748b;
 
-  /* Accents */
-  --accent-orange: #ed4c22;
-  --accent-orange-hover: #fa5a30;
-  --accent-orange-glow: rgba(237, 76, 34, 0.2);
+  /* Accents (keeping --accent-orange var aliased to cyan so legacy pages harmonize automatically) */
+  --accent-orange: #38bdf8;
+  --accent-orange-hover: #7dd3fc;
+  --accent-orange-glow: rgba(56, 189, 248, 0.22);
 
   --accent-emerald: #10b981;
-  --accent-emerald-glow: rgba(16, 185, 129, 0.2);
+  --accent-emerald-glow: rgba(16, 185, 129, 0.22);
   --accent-red: #f43f5e;
-  --accent-red-glow: rgba(244, 63, 94, 0.2);
+  --accent-red-glow: rgba(244, 63, 94, 0.22);
   --accent-blue: #38bdf8;
+  --accent-indigo: #818cf8;
+  --accent-amber: #f59e0b;
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
 
-  --card-gradient: linear-gradient(180deg, #181715 0%, #131211 100%);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --card-gradient: linear-gradient(180deg, #11192a 0%, #0d1422 100%);
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.38);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-card, .card {
+  background: var(--card-gradient);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-card);
+  border-radius: 12px;
+}
+
+.qt-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.9rem;
+}
+
+.qt-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 1rem;
+}
+
+.qt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  font-family: var(--font-mono);
+}
+
+.qt-badge-cyan { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.3); }
+.qt-badge-emerald { background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+.qt-badge-rose { background: rgba(244, 63, 94, 0.14); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.3); }
+.qt-badge-amber { background: rgba(245, 158, 11, 0.14); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.3); }
+.qt-badge-indigo { background: rgba(129, 140, 248, 0.14); color: #a5b4fc; border: 1px solid rgba(129, 140, 248, 0.3); }
+
+.qt-section-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.qt-kpi-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0.25rem 0;
+}
+
+.qt-subtle {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.qt-input {
+  width: 100%;
+  background: var(--bg-dark);
+  border: 1px solid var(--border-medium);
+  color: var(--text-main);
+  padding: 0.45rem 0.65rem;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.qt-input:focus {
+  outline: none;
+  border-color: var(--accent-blue);
 }
 
 * {
@@ -67,8 +152,8 @@ body {
 
 /* Minimalist Sidebar */
 .sidebar {
-  width: 220px;
-  background: #141312;
+  width: 230px;
+  background: #0c1220;
   border-right: 1px solid var(--border-light);
   display: flex;
   flex-direction: column;

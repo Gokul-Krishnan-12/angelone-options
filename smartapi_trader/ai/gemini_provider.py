@@ -196,13 +196,15 @@ class GeminiProvider(AIProvider):
                     last_model_used = current_model
                     endpoint = f"{self.BASE_URL.format(model=current_model)}?key={self.api_key.strip()}"
 
-                    # Up to 2 attempts per model for transient demand spikes (503) or rate limits (429)
-                    for attempt in range(1, 3):
+                    # Fail over quickly on primary flash endpoint timeouts/503s to avoid 60s+ scan stalls
+                    max_attempts = 1 if current_model == "gemini-3.5-flash" else 2
+                    req_timeout = min(self.timeout_seconds, 18) if current_model == "gemini-3.5-flash" else self.timeout_seconds
+                    for attempt in range(1, max_attempts + 1):
                         try:
                             async with session.post(
                                 endpoint,
                                 json=payload,
-                                timeout=aiohttp.ClientTimeout(total=self.timeout_seconds)
+                                timeout=aiohttp.ClientTimeout(total=req_timeout)
                             ) as resp:
                                 latency = round((time.time() - start_time) * 1000, 2)
                                 if resp.status == 200:
@@ -241,9 +243,9 @@ class GeminiProvider(AIProvider):
                                 elif resp.status in (429, 503):
                                     err_text = await resp.text()
                                     reason = "high demand (HTTP 503)" if resp.status == 503 else "rate limit (HTTP 429)"
-                                    logger.warning(f"[AI_GEMINI] Model {current_model} returned {reason} on attempt {attempt}/2.")
+                                    logger.warning(f"[AI_GEMINI] Model {current_model} returned {reason} on attempt {attempt}/{max_attempts}.")
                                     last_error_msg = f"Gemini {current_model} {reason}."
-                                    if attempt < 2:
+                                    if attempt < max_attempts:
                                         await asyncio.sleep(1.5)
                                         continue
                                     else:
@@ -260,9 +262,9 @@ class GeminiProvider(AIProvider):
                                     break
 
                         except asyncio.TimeoutError:
-                            logger.warning(f"[AI_GEMINI] Timeout on {current_model} (attempt {attempt}/2).")
+                            logger.warning(f"[AI_GEMINI] Timeout on {current_model} (attempt {attempt}/{max_attempts}).")
                             last_error_msg = f"Timeout on {current_model}"
-                            if attempt < 2:
+                            if attempt < max_attempts:
                                 await asyncio.sleep(1.0)
                                 continue
                             break

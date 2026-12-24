@@ -292,6 +292,11 @@ class StockOptionsPaperAgent:
                 symbols_to_remove.append(sym)
                 try:
                     res = await self.execute_simulated_trade(candidate, plan_id=plan_id, force_immediate=True)
+                    if res.get("status") != "success":
+                        logger.warning(
+                            f"[PAPER_AGENT] Triggered setup {sym} NOT filled ({res.get('status')}): "
+                            f"{res.get('reason') or res.get('message') or 'No reason provided'}"
+                        )
                     if self.storage and plan_id:
                         target_status = "AUTO_DISPATCHED_PAPER_FILLED" if res.get("status") == "success" else "EXECUTION_FAILED"
                         try:
@@ -778,6 +783,10 @@ class StockOptionsPaperAgent:
                                 indicative_prem = float(q["ltp"])
                             real_bid = float(q.get("best_bid", 0) or 0)
                             real_ask = float(q.get("best_ask", 0) or 0)
+                            if q.get("token") and not contract.get("instrument_token"):
+                                contract["instrument_token"] = str(q["token"])
+                            if q.get("symbol") and (" " in str(contract.get("tradingsymbol", ""))):
+                                contract["tradingsymbol"] = str(q["symbol"])
                             if q.get("timestamp") is not None:
                                 candidate["quote_age_sec"] = max(0.0, time.time() - float(q["timestamp"]))
                     else:

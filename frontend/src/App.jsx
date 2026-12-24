@@ -13,6 +13,8 @@ import SystemWorkflow from './pages/SystemWorkflow';
 import OvernightAiPlanner from './pages/OvernightAiPlanner';
 import StockOptionsTrading from './pages/StockOptionsTrading';
 import StockOptionsPaperTrading from './pages/StockOptionsPaperTrading';
+import IndexOptions from './pages/IndexOptions';
+import SwingTrading from './pages/SwingTrading';
 import ApiKeysModal from './components/ApiKeysModal';
 
 import { PanicModal } from './components/Modals';
@@ -604,6 +606,14 @@ export default function App() {
                   onRefresh={fetchState}
                 />
               }
+            />
+            <Route
+              path="/index-options"
+              element={<IndexOptions state={state} onExitPosition={handleExitPosition} />}
+            />
+            <Route
+              path="/swing-trading"
+              element={<SwingTrading />}
             />
             <Route
               path="/overnight-ai-planner"

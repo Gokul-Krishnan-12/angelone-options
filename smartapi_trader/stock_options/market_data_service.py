@@ -32,6 +32,7 @@ class StockMarketDataService:
         self._last_cache_time = 0.0
         self._ltp_cache: Dict[str, Tuple[float, float]] = {}  # token -> (ltp, timestamp)
         self._spot_quote_cache: Dict[str, Dict[str, Any]] = {}  # symbol -> {ltp, open, high, low, close, volume, ts}
+        self._opt_quote_cache: Dict[str, Dict[str, Any]] = {}  # exch_tok -> real FULL depth quote
         self._candle_cache: Dict[str, Tuple[List[Any], float]] = {}  # symbol -> (bars, ts)
         self._oi_snapshot_cache: Dict[str, Tuple[int, float]] = {}  # token -> (initial_oi, ts)
         self._futures_oi_baseline: Dict[str, Tuple[int, float, float]] = {}  # symbol -> (initial_oi, initial_ltp, ts)
@@ -1266,3 +1267,160 @@ class StockMarketDataService:
         base_time_val = spot * 0.02
         time_val = max(0.25, round(base_time_val * math.exp(-dist_pct * 7.5), 2))
         return round(max(0.10, intrinsic + time_val), 2)
+
+    def get_option_quote(
+        self,
+        symbol: str,
+        underlying: str = "",
+        token: Optional[str] = None,
+        strike: Optional[float] = None,
+        option_type: Optional[str] = None,
+        max_cache_age_sec: float = 2.0,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Fetches a REAL option quote with top-of-book depth (never fabricates bid/ask spreads).
+        1. Resolves missing/non-numeric symboltoken from local instruments DB.
+        2. Checks active WebSocket stream tick (if fresh <= 15s and has ltp/bid/ask).
+        3. Checks short REST cache (<= max_cache_age_sec).
+        4. Queries SmartAPI getMarketData(mode="FULL") for real bid/ask depth, volume, and OI.
+        Returns dict {symbol, token, exchange, ltp, best_bid, best_ask, volume, oi, timestamp, source}
+        or None when no live quote is available (fail closed).
+        """
+        sym = str(symbol or "").strip()
+        und = str(underlying or "").upper().strip()
+        opt_type = str(option_type or "").upper().strip()
+        if not opt_type:
+            opt_type = "CE" if "CE" in sym.upper() else "PE"
+
+        strike_val = float(strike) if strike else 0.0
+        if not strike_val and sym:
+            m = re.search(r"(\d+(?:\.\d+)?)\s*(CE|PE)", sym, re.IGNORECASE)
+            if m:
+                try:
+                    strike_val = float(m.group(1))
+                except Exception:
+                    pass
+
+        tok_str = str(token or "").strip()
+        exch = "BFO" if ("SENSEX" in und or "SENSEX" in sym.upper()) else "NFO"
+
+        # Resolve real broker token & tradingsymbol when missing or human-formatted ("PERSISTENT 6100 PE")
+        if (not tok_str or not tok_str.isdigit() or " " in sym) and self.universe_mgr:
+            try:
+                contract_meta = None
+                if sym and " " not in sym:
+                    contract_meta = self.universe_mgr.get_contract_by_symbol(sym)
+                if not contract_meta and und:
+                    ref_spot = strike_val if strike_val > 0 else self.get_spot_ltp(und)
+                    contract_meta = self.universe_mgr.resolve_stock_option_contract(
+                        und, spot_price=ref_spot, option_type=opt_type
+                    )
+                if contract_meta:
+                    real_tok = str(contract_meta.get("token") or contract_meta.get("symboltoken") or "").strip()
+                    if real_tok and real_tok.isdigit():
+                        tok_str = real_tok
+                    real_sym = str(contract_meta.get("symbol") or contract_meta.get("tradingsymbol") or "").strip()
+                    if real_sym:
+                        sym = real_sym
+                    real_exch = str(contract_meta.get("exch_seg") or contract_meta.get("exchange") or "").strip().upper()
+                    if real_exch in ("NFO", "BFO"):
+                        exch = real_exch
+            except Exception as ex:
+                logger.debug(f"[MARKET_DATA] get_option_quote resolution failed for {sym}: {ex}")
+
+        if not tok_str or not tok_str.isdigit():
+            return None
+
+        now_ts = time.time()
+
+        # 1. Check active WebSocket tick if fresh and carries valid top-of-book
+        stream = self._get_active_stream_client()
+        if stream and hasattr(stream, "latest_ticks"):
+            tick = stream.latest_ticks.get(tok_str)
+            if tick is not None:
+                try:
+                    t_ltp = float(getattr(tick, "ltp", 0.0) or 0.0)
+                    t_bid = float(getattr(tick, "best_bid", 0.0) or 0.0)
+                    t_ask = float(getattr(tick, "best_ask", 0.0) or 0.0)
+                    raw_tt = getattr(tick, "tick_time", "")
+                    t_ts = None
+                    if raw_tt not in (None, ""):
+                        try:
+                            val = float(raw_tt)
+                            if val > 1e12:
+                                val /= 1000.0
+                            if 1.5e9 < val < 4.0e9:
+                                t_ts = val
+                        except (TypeError, ValueError):
+                            pass
+                    if t_ltp > 0 and t_bid > 0 and t_ask >= t_bid and t_ts is not None and (now_ts - t_ts) <= 15.0:
+                        quote = {
+                            "symbol": sym,
+                            "token": tok_str,
+                            "exchange": exch,
+                            "ltp": round(t_ltp, 2),
+                            "best_bid": round(t_bid, 2),
+                            "best_ask": round(t_ask, 2),
+                            "volume": int(getattr(tick, "volume", 0) or 0),
+                            "oi": int(getattr(tick, "open_interest", getattr(tick, "oi", 0)) or 0),
+                            "timestamp": t_ts,
+                            "source": "WS",
+                        }
+                        self._opt_quote_cache[f"{exch}_{tok_str}"] = quote
+                        return quote
+                except Exception:
+                    pass
+
+        # 2. Check short cache
+        cache_key = f"{exch}_{tok_str}"
+        cached = self._opt_quote_cache.get(cache_key)
+        if cached and (now_ts - float(cached.get("timestamp", 0.0))) <= max_cache_age_sec:
+            return dict(cached)
+
+        # 3. Query real broker FULL depth (NO fake bid/ask fabrication!)
+        smart_conn = self._get_active_smart_api()
+        if not smart_conn or not hasattr(smart_conn, "getMarketData"):
+            return None
+
+        try:
+            self._throttle_rest(0.36)
+            res = smart_conn.getMarketData(mode="FULL", exchangeTokens={exch: [tok_str]})
+            if res and isinstance(res, dict) and res.get("status") and res.get("data", {}).get("fetched"):
+                item = res["data"]["fetched"][0]
+                ltp_v = float(item.get("ltp") or 0.0)
+                depth = item.get("depth") or {}
+                buys = depth.get("buy") or []
+                sells = depth.get("sell") or []
+                bid_v = float(buys[0].get("price") or 0.0) if buys else 0.0
+                ask_v = float(sells[0].get("price") or 0.0) if sells else 0.0
+                oi_v = int(item.get("opnInterest") or 0)
+                vol_v = int(item.get("tradeVolume") or 0)
+                fetch_ts = time.time()
+                if ltp_v > 0:
+                    self._ltp_cache[cache_key] = (ltp_v, fetch_ts)
+                quote = {
+                    "symbol": sym or str(item.get("tradingSymbol") or ""),
+                    "token": tok_str,
+                    "exchange": exch,
+                    "ltp": round(ltp_v, 2),
+                    "best_bid": round(bid_v, 2),
+                    "best_ask": round(ask_v, 2),
+                    "volume": vol_v,
+                    "oi": oi_v,
+                    "timestamp": fetch_ts,
+                    "source": "REST_FULL",
+                }
+                self._opt_quote_cache[cache_key] = quote
+                return quote
+            elif res and isinstance(res, dict) and not res.get("status"):
+                msg = str(res.get("message") or "")
+                if is_smartapi_rate_limit_error(msg):
+                    SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+                self._notify_rate_limit_if_detected(msg, f"{exch} option depth ({sym})")
+        except Exception as e:
+            if is_smartapi_rate_limit_error(e):
+                SMARTAPI_RATE_LIMITER.trigger_rest_backoff(2.0)
+            self._notify_rate_limit_if_detected(str(e), f"{exch} option depth ({sym})")
+            logger.debug(f"[MARKET_DATA] get_option_quote FULL depth failed for {sym} ({tok_str}): {e}")
+
+        return None

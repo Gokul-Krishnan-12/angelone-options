@@ -10,19 +10,22 @@ import {
   BookOpen,
   Flame,
   X,
-  Moon,
   Search,
   Zap,
-  ShieldCheck
+  ShieldCheck,
+  TrendingUp,
+  BarChart3
 } from 'lucide-react';
 import { formatINR } from './MetricsHud';
 
 export default function Sidebar({ state, isOpen, onClose }) {
   const links = [
     { to: '/', label: 'Overview', icon: Briefcase },
+    { to: '/index-options', label: 'Index Options', icon: BarChart3 },
     { to: '/overnight-ai-planner', label: 'Intraday AI Scanner', icon: Search },
-    { to: '/stock-options-trading', label: 'Stock Options Live', icon: Zap },
     { to: '/stock-options-paper-trading', label: 'Stock Options Paper', icon: ShieldCheck },
+    { to: '/stock-options-trading', label: 'Stock Options Live', icon: Zap },
+    { to: '/swing-trading', label: 'Swing Trading (CNC)', icon: TrendingUp },
     { to: '/orders', label: 'Orders & Positions', icon: FileText },
     { to: '/workflow', label: 'Trading Logic & Guide', icon: BookOpen },
     { to: '/logs', label: 'Activity Logs', icon: Clock },
@@ -47,12 +50,12 @@ export default function Sidebar({ state, isOpen, onClose }) {
           {/* Brand Header */}
           <div className="sidebar-brand">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <div className="brand-icon-box">
+              <div className="brand-icon-box" style={{ background: 'linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%)' }}>
                 <Flame size={18} />
               </div>
               <div>
-                <h1 className="brand-name">SmartAPI Sniper</h1>
-                <div className="brand-tag">ILSME Quant</div>
+                <h1 className="brand-name">QuantDesk Pro</h1>
+                <div className="brand-tag">Options · Swing CNC</div>
               </div>
             </div>
 

@@ -205,6 +205,30 @@ class TradingOrchestrator:
         from smartapi_trader.stock_options.routes import bind_dispatch_callbacks
         bind_dispatch_callbacks()
 
+        # Equity Delivery (CNC) Swing Trading Subsystem (separate DB, risk, scheduled post-market scan)
+        from smartapi_trader.swing.storage import SwingStorage
+        from smartapi_trader.swing.screener import SwingScreener
+        from smartapi_trader.swing.ai_analyst import SwingAIAnalyst
+        from smartapi_trader.swing.executor import SwingExecutor
+        from smartapi_trader.swing.scheduler import SwingScheduler
+        from smartapi_trader.swing.routes import swing_ctx
+
+        self.swing_storage = SwingStorage()
+        self.swing_screener = SwingScreener()
+        self.swing_ai = SwingAIAnalyst(ai_service=self.ai_service)
+        self.swing_executor = SwingExecutor(
+            storage=self.swing_storage,
+            screener=self.swing_screener,
+            ai_analyst=self.swing_ai,
+            notifier=self.notifier,
+            auth_manager=self.auth_manager,
+            stock_market_data=self.stock_market_data,
+        )
+        self.swing_scheduler = SwingScheduler(self.swing_executor)
+        swing_ctx.storage = self.swing_storage
+        swing_ctx.executor = self.swing_executor
+        swing_ctx.scheduler = self.swing_scheduler
+
         # Causal RS-VCP-OI Index Options Shadow Bridge (PAPER shadow logging only; never submits orders)
         from smartapi_trader.strategy.rs_vcp_oi.index_runner import IndexRSVCPShadowBridge
         self.index_rs_vcp_bridge = IndexRSVCPShadowBridge(
@@ -547,6 +571,8 @@ class TradingOrchestrator:
             self._readiness_task = asyncio.create_task(self.go_live_monitor.run_1600_ist_loop(self.notifier))
         # Start Stock Options Autonomous Monitor and Scanner
         self.stock_paper_agent.start()
+        if hasattr(self, "swing_scheduler") and self.swing_scheduler:
+            self.swing_scheduler.start()
         auto_start_scanner = self.settings.get("stock_options", {}).get("auto_start_scanner", True)
         persisted_scanner = self.stock_storage.get_setting("scanner_is_active", None)
         # Auto-start if enabled in settings or previously armed
@@ -575,6 +601,8 @@ class TradingOrchestrator:
         logger.warning("[ORCHESTRATOR] Initiating graceful shutdown...")
         if hasattr(self, "stock_paper_agent") and self.stock_paper_agent:
             self.stock_paper_agent.stop()
+        if hasattr(self, "swing_scheduler") and self.swing_scheduler:
+            self.swing_scheduler.stop()
         if hasattr(self, "intraday_scanner") and self.intraday_scanner:
             try:
                 # Gracefully cancel runtime loop without resetting persisted user configuration

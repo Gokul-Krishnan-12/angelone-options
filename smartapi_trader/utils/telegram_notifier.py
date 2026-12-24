@@ -529,7 +529,10 @@ class TelegramNotifier:
                 t_net = float(t.get("net_pnl") or 0.0)
                 t_icon = "✅" if t_net > 0 else "❌"
                 t_rsn = str(t.get("exit_reason") or "").strip()
-                rsn_short = f" <i>({_esc(t_rsn[:24])})</i>" if t_rsn else ""
+                if len(t_rsn) > 36:
+                    cut = t_rsn.rfind(" ", 0, 35)
+                    t_rsn = (t_rsn[:cut] if cut > 12 else t_rsn[:35]).rstrip(" (:,;") + "…"
+                rsn_short = f" <i>({_esc(t_rsn)})</i>" if t_rsn else ""
                 lines.append(f"    {t_icon} <code>{t_sym}</code>: <code>{_fmt_inr(t_net, signed=True)}</code>{rsn_short}")
         else:
             lines.append("  <i>No trades closed today</i>")

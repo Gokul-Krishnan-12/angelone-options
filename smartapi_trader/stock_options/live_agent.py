@@ -447,6 +447,10 @@ class StockOptionsLiveAgent:
                                 indicative_prem = float(q["ltp"])
                             real_bid = float(q.get("best_bid", 0) or 0)
                             real_ask = float(q.get("best_ask", 0) or 0)
+                            if q.get("token") and not contract.get("instrument_token"):
+                                contract["instrument_token"] = str(q["token"])
+                            if q.get("symbol") and (" " in str(contract.get("tradingsymbol", ""))):
+                                contract["tradingsymbol"] = str(q["symbol"])
                             if q.get("timestamp") is not None:
                                 candidate["quote_age_sec"] = max(0.0, time.time() - float(q["timestamp"]))
                     else:

@@ -1,8 +1,18 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import {
+  BarChart3,
+  ShieldCheck,
+  Zap,
+  TrendingUp,
+  ArrowUpRight,
+  Wallet,
+  Activity,
+  Database,
+  RefreshCw,
+} from 'lucide-react';
 import MarketRadar from '../components/MarketRadar';
 import PositionsTable from '../components/PositionsTable';
-import { ShieldCheck, AlertCircle, Wallet, ArrowUpRight, Zap, Pause, Key } from 'lucide-react';
 import { formatINR } from '../components/MetricsHud';
 
 export default function Dashboard({
@@ -10,334 +20,210 @@ export default function Dashboard({
   isConfigured,
   onOpenConnectModal,
   onExitPosition,
-  onStartReal,
-  onPauseReal
 }) {
+  const [overview, setOverview] = useState(null);
+  const [loadingOv, setLoadingOv] = useState(true);
+
+  const loadOverview = async () => {
+    try {
+      const res = await fetch('/api/overview/summary');
+      if (res.ok) setOverview(await res.json());
+    } catch (e) {
+      console.error('Overview fetch err:', e);
+    } finally {
+      setLoadingOv(false);
+    }
+  };
+
+  useEffect(() => {
+    loadOverview();
+    const id = setInterval(loadOverview, 5000);
+    return () => clearInterval(id);
+  }, []);
+
   const rms = state.broker_rms || {};
   const isLiveSynced = Boolean(rms.is_live_synced);
-  const liveNet = rms.net || 0;
-  const liveCash = rms.availablecash || 0;
-  const isRunning = state.real_agent_status === 'RUNNING';
-  const tradesTaken = state.trades_taken_today ?? (state.paper_state?.trades_taken || 0);
-  const maxTradesAllowed = state.max_trades_allowed || 2;
+  const liveCash = Number(rms.availablecash || 0);
+  const liveNet = Number(rms.net || 0);
 
-  // Institutional Risk Gate:
-  // 1.5% risk per trade. 1 lot Nifty (25 qty) with 12% SL = ~₹750 risk.
-  // Minimum required capital (x) = ₹750 / 0.015 = ₹50,000.
-  const MIN_CAPITAL_REQUIRED = 50000;
-  const isCapitalAdequate = liveCash >= MIN_CAPITAL_REQUIRED;
-  const maxLots = Math.max(0, Math.floor((liveCash * 0.015) / 750));
-
+  const idx = overview?.index_options || {};
+  const so = overview?.stock_options || {};
+  const sw = overview?.swing_trading || {};
+  const soPaperSum = so.paper_summary || {};
+  const soLiveSum = so.live_summary || {};
+  const rsvcpCounts = so.rsvcp_counts || {};
+  const shadow = idx.rs_vcp_shadow || {};
   const positions = state.positions || [];
-  const orders = state.orders || [];
-  const hasPositions = positions.length > 0;
-  const recentOrders = [...orders].reverse().slice(0, 5);
+
+  const fmtSigned = (v) => {
+    const n = Number(v || 0);
+    return `${n >= 0 ? '+' : '-'}${formatINR(Math.abs(n))}`;
+  };
 
   return (
-    <div className="page-container">
-      {/* 1. Broker Connection Status Header */}
-      {!isConfigured ? (
-        <div className="banner-minimal">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--accent-orange)' }} />
-            <span style={{ color: 'var(--text-main)', fontSize: '0.78rem' }}>
-              Angel One SmartAPI credentials missing — Live exchange trading inactive
+    <div className="page-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+      {/* Unified Header */}
+      <div className="hud-card" style={{ padding: '1rem 1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.8rem' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+            <span className="pulse-dot" style={{ background: isLiveSynced ? '#10b981' : '#f59e0b' }} />
+            <h2 style={{ fontSize: '1.22rem', fontWeight: 700, color: '#f8fafc', margin: 0 }}>
+              QuantDesk Command Center
+            </h2>
+            <span className={`qt-badge ${state.execution_mode === 'LIVE' ? 'qt-badge-rose' : 'qt-badge-emerald'}`}>
+              {state.execution_mode || 'PAPER'} MODE
+            </span>
+            <span className={`qt-badge ${isLiveSynced ? 'qt-badge-cyan' : 'qt-badge-amber'}`}>
+              {isLiveSynced ? 'ANGEL ONE RMS LIVE' : 'BROKER OFFLINE'}
             </span>
           </div>
-          <button className="btn-banner-action" onClick={onOpenConnectModal}>
-            Connect Live Broker →
-          </button>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span className="pulse-dot" style={{ background: isLiveSynced ? 'var(--accent-emerald)' : 'var(--accent-orange)' }} />
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#fff' }}>Live Execution Overview</h2>
-              <span
-                className="brand-badge"
-                style={{
-                  background: isLiveSynced ? 'rgba(16, 185, 129, 0.15)' : 'rgba(237, 76, 34, 0.15)',
-                  color: isLiveSynced ? 'var(--accent-emerald)' : 'var(--accent-orange)',
-                }}
-              >
-                {isLiveSynced ? 'Angel One RMS Verified' : 'Connecting Broker...'}
-              </span>
-            </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Real production portfolio connected to Angel One SmartAPI matching engine
-            </div>
+          <div className="qt-subtle" style={{ marginTop: '0.25rem' }}>
+            Unified real telemetry across Index Options, Stock Options (Paper &amp; Live), RS-VCP-OI gates, and Swing Equity (CNC).
           </div>
+        </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <button
-              className="btn-primary"
-              onClick={() => {
-                if (isRunning) {
-                  if (onPauseReal) onPauseReal();
-                } else {
-                  if (!isCapitalAdequate) {
-                    alert(`Trading Locked: Your live capital is ${formatINR(liveCash)}. Minimum required capital under our 1.5% risk rule is ${formatINR(MIN_CAPITAL_REQUIRED)} (x).`);
-                  } else if (onStartReal) {
-                    onStartReal();
-                  }
-                }
-              }}
-              style={{
-                background: isRunning ? 'var(--bg-surface-elevated)' : (isCapitalAdequate ? 'var(--accent-orange)' : 'var(--bg-surface-elevated)'),
-                color: isRunning || !isCapitalAdequate ? 'var(--text-muted)' : '#fff',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                fontSize: '0.78rem',
-              }}
-            >
-              {isRunning ? <Pause size={13} /> : <Zap size={13} />}
-              <span>
-                {isRunning
-                  ? 'Pause Live Agent'
-                  : !isCapitalAdequate
-                    ? `Min ${formatINR(MIN_CAPITAL_REQUIRED)} Required`
-                    : 'Start Live Trading Agent'}
-              </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="balance-chip" style={{ cursor: 'default' }}>
+            <Wallet size={13} color="#38bdf8" />
+            <span className="mono" style={{ fontSize: '0.76rem', color: '#f8fafc' }}>
+              RMS: {formatINR(liveNet)} · Cash: {formatINR(liveCash)}
+            </span>
+          </div>
+          {!isConfigured ? (
+            <button className="btn-primary" onClick={onOpenConnectModal} style={{ fontSize: '0.75rem' }}>
+              Connect Broker
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* 2. Live Broker RMS Metrics HUD */}
-      <section className="grid-metrics">
-        <div className="hud-card">
-          <div className="card-header-line">
-            <span>Angel One Net Capital</span>
-            <span className="mono text-muted">RMS NET</span>
-          </div>
-          <div className="metric-big mono font-bold" style={{ color: '#fff' }}>
-            {formatINR(liveNet)}
-          </div>
-        </div>
-
-        <div className="hud-card">
-          <div className="card-header-line">
-            <span>Available Cash Margin</span>
-            <span className="mono font-semibold" style={{ color: 'var(--accent-emerald)' }}>FREE CASH</span>
-          </div>
-          <div className="metric-big mono font-bold" style={{ color: 'var(--accent-emerald)' }}>
-            {formatINR(liveCash)}
-          </div>
-        </div>
-
-        <div className="hud-card">
-          <div className="card-header-line">
-            <span>Net Realized P&L</span>
-            <span className={`mono font-semibold ${(state.net_pnl || 0) >= 0 ? 'profit-text' : 'loss-text'}`}>
-              POST-CHARGES
-            </span>
-          </div>
-          <div className={`metric-big mono font-bold ${(state.net_pnl || 0) >= 0 ? 'profit-text' : 'loss-text'}`}>
-            {(state.net_pnl || 0) >= 0 ? `+${formatINR(state.net_pnl || 0)}` : formatINR(state.net_pnl || 0)}
-          </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-            Gross: <span className="mono">{(state.realized_pnl || 0) >= 0 ? `+${formatINR(state.realized_pnl || 0)}` : formatINR(state.realized_pnl || 0)}</span>
-          </div>
-        </div>
-
-        <div className="hud-card" style={{ borderLeft: '3px solid var(--accent-orange)' }}>
-          <div className="card-header-line">
-            <span>Brokerages</span>
-            <span className="mono font-semibold" style={{ color: 'var(--accent-orange)' }}>
-              TAX
-            </span>
-          </div>
-          <div className="metric-big mono font-bold" style={{ color: 'var(--accent-orange)' }}>
-            -{formatINR(state.total_brokerage || 0)}
-          </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-            ₹40/trade + STT + Exch + GST
-          </div>
-        </div>
-
-        <div className="hud-card">
-          <div className="card-header-line">
-            <span>Daily Drawdown</span>
-            <span className="mono loss-text">Limit: 3.0%</span>
-          </div>
-          <div className="metric-big mono font-bold">
-            {(state.daily_drawdown_pct || 0).toFixed(2)}%
-          </div>
-          <div className="drawdown-track">
-            <div
-              className="drawdown-fill"
-              style={{ width: `${Math.min(100, ((state.daily_drawdown_pct || 0) / 3.0) * 100)}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="hud-card">
-          <div className="card-header-line">
-            <span>Daily Trade Quota</span>
-            <span className="mono text-muted">ILSME</span>
-          </div>
-          <div className="metric-big mono font-bold">
-            {tradesTaken} / {maxTradesAllowed}
-          </div>
-          <div className="slots-container">
-            {Array.from({ length: Math.max(1, maxTradesAllowed) }).map((_, i) => (
-              <div
-                key={i}
-                className={`slot-indicator ${i < tradesTaken ? 'taken' : ''}`}
-              />
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* 3. Live Capital Adequacy & Risk Gate (x Requirement) */}
-      <div
-        className="hud-card"
-        style={{
-          borderLeft: `4px solid ${isCapitalAdequate ? 'var(--accent-emerald)' : 'var(--accent-red)'}`,
-          background: isCapitalAdequate ? 'rgba(16, 185, 129, 0.03)' : 'rgba(244, 63, 94, 0.04)',
-        }}
-      >
-        <div className="card-header-line">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            {isCapitalAdequate ? (
-              <ShieldCheck size={15} color="var(--accent-emerald)" />
-            ) : (
-              <AlertCircle size={15} color="var(--accent-red)" />
-            )}
-            <span style={{ color: isCapitalAdequate ? 'var(--accent-emerald)' : 'var(--accent-red)' }}>
-              Risk Management Capital Gate (x Parameter)
-            </span>
-          </div>
-          <span className="mono font-semibold" style={{ color: isCapitalAdequate ? 'var(--accent-emerald)' : 'var(--accent-red)' }}>
-            {isCapitalAdequate ? '● CAPITAL ADEQUATE' : '▲ INSUFFICIENT CAPITAL'}
-          </span>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem', marginTop: '0.5rem', marginBottom: '0.5rem' }}>
-          <div className="index-tile">
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Minimum Capital Required (x)</div>
-            <div className="mono font-bold" style={{ fontSize: '1.2rem', color: '#fff', margin: '0.2rem 0' }}>
-              {formatINR(MIN_CAPITAL_REQUIRED)}
-            </div>
-            <div style={{ fontSize: '0.65rem', color: 'var(--text-dim)' }}>
-              Formula: (1 Lot Risk ~₹750) / 0.015 (1.5%)
-            </div>
-          </div>
-
-          <div className="index-tile">
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Your Live Angel One Margin</div>
-            <div className={`mono font-bold ${isCapitalAdequate ? 'profit-text' : 'loss-text'}`} style={{ fontSize: '1.2rem', margin: '0.2rem 0' }}>
-              {formatINR(liveCash)}
-            </div>
-            <div style={{ fontSize: '0.65rem', color: 'var(--text-dim)' }}>
-              Live synced from SmartConnect RMS
-            </div>
-          </div>
-
-          <div className="index-tile">
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Permissible Sizing</div>
-            <div className="mono font-bold" style={{ fontSize: '1.2rem', color: isCapitalAdequate ? 'var(--accent-emerald)' : 'var(--text-dim)', margin: '0.2rem 0' }}>
-              {maxLots} Lots ({maxLots * 25} units)
-            </div>
-            <div style={{ fontSize: '0.65rem', color: 'var(--text-dim)' }}>
-              Strictly enforces 1.5% institutional risk
-            </div>
-          </div>
-        </div>
-
-        <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', lineHeight: '1.4', borderTop: '1px solid var(--border-light)', paddingTop: '0.5rem' }}>
-          {isCapitalAdequate ? (
-            <span>
-              <strong style={{ color: '#fff' }}>Ready for Live Orders:</strong> Your capital of {formatINR(liveCash)} satisfies the 1.5% sizing requirement. Live agent can execute up to {maxLots} lots per signal.
-            </span>
           ) : (
-            <span style={{ color: '#fda4af' }}>
-              <strong>Execution Guard Active:</strong> You can only trade if your capital is at least <strong>{formatINR(MIN_CAPITAL_REQUIRED)} (x)</strong> as per our 1.5% risk management rule. Taking even 1 single lot of NIFTY options (25 units with ~30 pt stop loss = ₹750 risk) on a balance of {formatINR(liveCash)} would risk over 1.5% of capital. Please maintain at least {formatINR(MIN_CAPITAL_REQUIRED)} in Angel One before live trading.
-            </span>
+            <button className="btn-secondary" onClick={loadOverview} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.74rem' }}>
+              <RefreshCw size={12} />
+              <span>{loadingOv ? '...' : 'Refresh'}</span>
+            </button>
           )}
         </div>
       </div>
 
-      {/* 4. Real Spot Indices Radar (Official Angel One Market Closing Prices) */}
-      <MarketRadar spotLevels={state.spot_levels || {}} />
-
-      {/* 5. Live Positions / Recent Real Orders */}
-      {hasPositions ? (
-        <PositionsTable
-          positions={positions}
-          onExitPosition={onExitPosition}
-          showVenueTabs={true}
-          title="Active Derivatives Exposure (Portfolio Overview)"
-        />
-      ) : (
-        <div className="hud-card">
-          <div className="card-header-line">
-            <span>Recent Live Executions</span>
-            <Link
-              to="/orders"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.25rem',
-                color: 'var(--accent-orange)',
-                textDecoration: 'none',
-                fontSize: '0.72rem',
-                fontWeight: 600,
-              }}
-            >
-              <span>View Full Order Book</span>
-              <ArrowUpRight size={13} />
-            </Link>
-          </div>
-
-          {recentOrders.length === 0 ? (
-            <div style={{ padding: '1.25rem 0', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.78rem' }}>
-              No active live positions or orders · Engine connected to Angel One RMS
+      {/* 4-Domain Portfolio Strip */}
+      <div className="qt-grid-4">
+        <Link to="/index-options" style={{ textDecoration: 'none' }} className="hud-card" >
+          <div style={{ padding: '1rem 1.15rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="qt-section-title"><BarChart3 size={13} color="#38bdf8" /> Index Options</span>
+              <ArrowUpRight size={14} color="#64748b" />
             </div>
+            <div className="qt-kpi-val" style={{ color: (idx.paper_net_pnl || 0) >= 0 ? '#10b981' : '#f43f5e' }}>
+              {fmtSigned(idx.paper_net_pnl || 0)}
+            </div>
+            <div className="qt-subtle mono">
+              Today: {idx.paper_trades_today ?? 0}P / {idx.live_trades_today ?? 0}L · Open: {(idx.open_positions || []).length}
+            </div>
+            <div className="qt-subtle mono" style={{ marginTop: '0.25rem', color: '#7dd3fc' }}>
+              Shadow Evals: {shadow.eval_count ?? 0} · Signals: {shadow.signal_count ?? 0}
+            </div>
+          </div>
+        </Link>
+
+        <Link to="/stock-options-paper-trading" style={{ textDecoration: 'none' }} className="hud-card">
+          <div style={{ padding: '1rem 1.15rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="qt-section-title"><ShieldCheck size={13} color="#10b981" /> Stock Opt (Paper)</span>
+              <ArrowUpRight size={14} color="#64748b" />
+            </div>
+            <div className="qt-kpi-val" style={{ color: (soPaperSum.total_net_pnl || 0) >= 0 ? '#10b981' : '#f43f5e' }}>
+              {fmtSigned(soPaperSum.total_net_pnl || 0)}
+            </div>
+            <div className="qt-subtle mono">
+              Trades: {soPaperSum.total_trades ?? 0} · WR: {soPaperSum.win_rate_pct ?? 0}% · PF: {soPaperSum.profit_factor ?? '--'}
+            </div>
+            <div className="qt-subtle mono" style={{ marginTop: '0.25rem', color: '#94a3b8' }}>
+              Open: {(so.open_paper || []).length} · Scans today: {so.scans_today ?? 0}
+            </div>
+          </div>
+        </Link>
+
+        <Link to="/stock-options-trading" style={{ textDecoration: 'none' }} className="hud-card">
+          <div style={{ padding: '1rem 1.15rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="qt-section-title"><Zap size={13} color="#f59e0b" /> Stock Opt (Live)</span>
+              <ArrowUpRight size={14} color="#64748b" />
+            </div>
+            <div className="qt-kpi-val" style={{ color: (soLiveSum.total_net_pnl || 0) >= 0 ? '#10b981' : '#f43f5e' }}>
+              {fmtSigned(soLiveSum.total_net_pnl || 0)}
+            </div>
+            <div className="qt-subtle mono">
+              Trades: {soLiveSum.total_trades ?? 0} · WR: {soLiveSum.win_rate_pct ?? 0}% · Open: {(so.open_live || []).length}
+            </div>
+            <div className="qt-subtle mono" style={{ marginTop: '0.25rem', color: '#fcd34d' }}>
+              Safety Gate: RS-VCP-OI ENFORCED
+            </div>
+          </div>
+        </Link>
+
+        <Link to="/swing-trading" style={{ textDecoration: 'none' }} className="hud-card">
+          <div style={{ padding: '1rem 1.15rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="qt-section-title"><TrendingUp size={13} color="#818cf8" /> Swing Trading (CNC)</span>
+              <ArrowUpRight size={14} color="#64748b" />
+            </div>
+            <div className="qt-kpi-val" style={{ fontSize: '1.1rem', color: sw.mode === 'LIVE' ? '#fb7185' : '#34d399' }}>
+              {sw.mode === 'LIVE' ? 'LIVE CNC' : 'PAPER ALERTS'}
+            </div>
+            <div className="qt-subtle mono">
+              Signals: {sw.signals_count ?? 0} · Open: {sw.open_positions ?? 0}
+            </div>
+            <div className="qt-subtle mono" style={{ marginTop: '0.25rem', color: '#a5b4fc' }}>
+              EOD Schedule: {sw.schedule_eod_ist || '16:15'} IST · {sw.last_scan?.market_regime || 'IDLE'}
+            </div>
+          </div>
+        </Link>
+      </div>
+
+      {/* Live Index Spot Radar */}
+      <MarketRadar spotLevels={idx.spot_levels || state.spot_levels || {}} />
+
+      {/* RS-VCP-OI Telemetry & 1m Bar Capture */}
+      <div className="hud-card" style={{ padding: '0.9rem 1.2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.8rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <Database size={15} color="#38bdf8" />
+          <span className="qt-section-title">Research Telemetry</span>
+          <span className="qt-badge qt-badge-cyan">1m Option Bars: {so.option_bars_1m_count ?? 0}</span>
+          {Object.keys(rsvcpCounts).length === 0 ? (
+            <span className="qt-badge qt-badge-amber">RS-VCP-OI Decisions: 0 logged</span>
+          ) : (
+            Object.entries(rsvcpCounts).map(([k, v]) => (
+              <span key={k} className={`qt-badge ${k.includes('APPROVED') ? 'qt-badge-emerald' : 'qt-badge-rose'}`}>
+                {k}: {v}
+              </span>
+            ))
+          )}
+        </div>
+        <div className="qt-subtle mono">
+          <Activity size={12} style={{ verticalAlign: 'middle', marginRight: '0.3rem' }} />
+          Hold Policy: 45m max / 30m stall · ORB OFF
+        </div>
+      </div>
+
+      {/* Side-by-Side Recent Stock Options & Open Positions */}
+      <div className="qt-grid-2">
+        <div className="hud-card" style={{ padding: '1rem 1.15rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
+            <span className="qt-section-title">Recent Stock Options Trades (Paper)</span>
+            <Link to="/stock-options-paper-trading" className="qt-subtle" style={{ color: '#38bdf8', textDecoration: 'none' }}>View All →</Link>
+          </div>
+          {(so.recent_paper_trades || []).length === 0 ? (
+            <div className="qt-subtle" style={{ padding: '1rem 0', textAlign: 'center' }}>No paper stock option trades recorded yet.</div>
           ) : (
             <div className="table-wrapper">
               <table className="fintech-table">
-                <thead>
-                  <tr>
-                    <th>Symbol</th>
-                    <th>Side</th>
-                    <th>Qty @ Price</th>
-                    <th>Status</th>
-                    <th>Time</th>
-                  </tr>
-                </thead>
+                <thead><tr><th>Contract</th><th>Entry → Exit</th><th>Charges</th><th>Net P&amp;L</th></tr></thead>
                 <tbody>
-                  {recentOrders.map((ord) => {
-                    const isBuy = ord.transaction_type === 'BUY';
-                    const timeStr = ord.timestamp ? ord.timestamp.slice(11, 19) : '--';
+                  {(so.recent_paper_trades || []).slice(0, 6).map((t) => {
+                    const net = Number(t.net_pnl || 0);
                     return (
-                      <tr key={ord.order_id}>
-                        <td className="mono font-semibold" style={{ color: '#fff' }}>
-                          {ord.symbol}
-                        </td>
-                        <td>
-                          <span className={`mono font-semibold ${isBuy ? 'profit-text' : 'loss-text'}`}>
-                            {ord.transaction_type}
-                          </span>
-                        </td>
-                        <td className="mono">
-                          {ord.quantity} @ ₹{(ord.price || 0).toFixed(2)}
-                        </td>
-                        <td>
-                          <span
-                            className="brand-badge"
-                            style={{
-                              background: ord.status === 'FILLED' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(56, 189, 248, 0.15)',
-                              color: ord.status === 'FILLED' ? 'var(--accent-emerald)' : 'var(--accent-blue)',
-                            }}
-                          >
-                            {ord.status}
-                          </span>
-                        </td>
-                        <td className="mono text-muted">{timeStr}</td>
+                      <tr key={t.trade_id}>
+                        <td className="mono" style={{ color: '#f8fafc', fontWeight: 600 }}>{t.symbol}</td>
+                        <td className="mono qt-subtle">₹{Number(t.entry_price || 0).toFixed(2)} → ₹{Number(t.exit_price || 0).toFixed(2)}</td>
+                        <td className="mono qt-subtle">-₹{Number(t.charges || 0).toFixed(2)}</td>
+                        <td className={`mono ${net >= 0 ? 'profit-text' : 'loss-text'}`} style={{ fontWeight: 700 }}>{fmtSigned(net)}</td>
                       </tr>
                     );
                   })}
@@ -346,6 +232,57 @@ export default function Dashboard({
             </div>
           )}
         </div>
+
+        <div className="hud-card" style={{ padding: '1rem 1.15rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
+            <span className="qt-section-title">Active Options Exposure (Index + Stock)</span>
+            <Link to="/orders" className="qt-subtle" style={{ color: '#38bdf8', textDecoration: 'none' }}>Order Book →</Link>
+          </div>
+          {positions.length === 0 && (so.open_paper || []).length === 0 && (so.open_live || []).length === 0 ? (
+            <div className="qt-subtle" style={{ padding: '1rem 0', textAlign: 'center' }}>
+              No open Index or Stock Option positions right now. Scanners &amp; shadow bridges remain active.
+            </div>
+          ) : (
+            <div className="table-wrapper">
+              <table className="fintech-table">
+                <thead><tr><th>Symbol</th><th>Desk</th><th>Qty</th><th>LTP</th><th>uPnL</th></tr></thead>
+                <tbody>
+                  {positions.map((p) => (
+                    <tr key={`idx-${p.symbol}`}>
+                      <td className="mono" style={{ color: '#fff' }}>{p.symbol}</td>
+                      <td><span className="qt-badge qt-badge-cyan">INDEX</span></td>
+                      <td className="mono">{p.quantity}</td>
+                      <td className="mono">₹{Number(p.current_ltp || 0).toFixed(2)}</td>
+                      <td className={`mono ${(p.unrealized_pnl || 0) >= 0 ? 'profit-text' : 'loss-text'}`}>{fmtSigned(p.unrealized_pnl)}</td>
+                    </tr>
+                  ))}
+                  {(so.open_live || []).map((p) => (
+                    <tr key={`sol-${p.symbol}`}>
+                      <td className="mono" style={{ color: '#fff' }}>{p.symbol}</td>
+                      <td><span className="qt-badge qt-badge-rose">STK LIVE</span></td>
+                      <td className="mono">{p.quantity}</td>
+                      <td className="mono">₹{Number(p.current_ltp || 0).toFixed(2)}</td>
+                      <td className={`mono ${(p.unrealized_pnl || 0) >= 0 ? 'profit-text' : 'loss-text'}`}>{fmtSigned(p.unrealized_pnl)}</td>
+                    </tr>
+                  ))}
+                  {(so.open_paper || []).map((p) => (
+                    <tr key={`sop-${p.symbol}`}>
+                      <td className="mono" style={{ color: '#fff' }}>{p.symbol}</td>
+                      <td><span className="qt-badge qt-badge-emerald">STK PAPER</span></td>
+                      <td className="mono">{p.quantity}</td>
+                      <td className="mono">₹{Number(p.current_ltp || 0).toFixed(2)}</td>
+                      <td className={`mono ${(p.unrealized_pnl || 0) >= 0 ? 'profit-text' : 'loss-text'}`}>{fmtSigned(p.unrealized_pnl)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {positions.length > 0 && (
+        <PositionsTable positions={positions} onExitPosition={onExitPosition} showVenueTabs={true} title="Manage Active Index Positions" />
       )}
     </div>
   );

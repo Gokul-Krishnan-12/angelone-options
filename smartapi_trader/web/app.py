@@ -46,6 +46,10 @@ templates = Jinja2Templates(directory=TEMPLATES_DIR)
 from smartapi_trader.stock_options.routes import router as stock_options_router, so_ctx
 app.include_router(stock_options_router)
 
+# Mount Equity Delivery (CNC) Swing Trading Subsystem Router
+from smartapi_trader.swing.routes import router as swing_router, swing_ctx
+app.include_router(swing_router)
+
 
 # Global references injected on startup
 class WebContext:
@@ -1192,6 +1196,104 @@ async def send_telegram_test():
         return {"status": "success", "message": "Test notification sent successfully to Telegram."}
     else:
         raise HTTPException(status_code=500, detail=f"Telegram API delivery failed: {detail}")
+
+@app.get("/api/overview/summary")
+async def get_overview_summary():
+    """Unified real telemetry for Overview UI: Index Options, Stock Options, RS-VCP-OI, and Swing CNC."""
+    sm = ctx.state_manager
+    orch = ctx.orchestrator
+    so_storage = getattr(orch, "stock_storage", None) if orch else None
+    bridge = getattr(orch, "index_rs_vcp_bridge", None) if orch else None
+    sw_storage = swing_ctx.storage
+    sw_exec = swing_ctx.executor
+
+    # Index Options telemetry
+    idx_info: Dict[str, Any] = {
+        "execution_mode": getattr(sm, "execution_mode", "PAPER") if sm else "PAPER",
+        "legacy_ilsme_active": bool(getattr(ctx.strategy, "is_active", False)) if ctx.strategy else False,
+        "paper_status": getattr(sm, "paper_agent_status", "IDLE") if sm else "IDLE",
+        "real_status": getattr(sm, "real_agent_status", "PAUSED") if sm else "PAUSED",
+        "spot_levels": getattr(sm, "spot_levels", {}) if sm else {},
+        "open_positions": [
+            {
+                "symbol": p.symbol,
+                "underlying": getattr(p, "underlying", ""),
+                "quantity": p.quantity,
+                "entry_price": p.entry_price,
+                "current_ltp": p.current_ltp,
+                "stop_loss": p.stop_loss,
+                "target_1": p.target_1,
+                "unrealized_pnl": round((p.current_ltp - p.entry_price) * p.quantity, 2),
+                "is_paper": bool(getattr(p, "is_paper", True)),
+            }
+            for p in (sm.positions.values() if sm else []) if getattr(p, "is_open", False)
+        ],
+        "paper_trades_today": len(getattr(sm, "paper_completed_trades", []) or []) if sm else 0,
+        "paper_net_pnl": float(getattr(sm, "paper_net_pnl", 0.0) or 0.0) if sm else 0.0,
+        "live_trades_today": len(getattr(sm, "completed_trades", []) or []) if sm else 0,
+        "live_net_pnl": float(getattr(sm, "net_pnl", 0.0) or 0.0) if sm else 0.0,
+        "rs_vcp_shadow": bridge.get_status() if bridge and hasattr(bridge, "get_status") else None,
+    }
+
+    # Stock Options telemetry
+    so_info: Dict[str, Any] = {
+        "paper_summary": {},
+        "live_summary": {},
+        "open_paper": [],
+        "open_live": [],
+        "recent_paper_trades": [],
+        "recent_live_trades": [],
+        "option_bars_1m_count": 0,
+        "scans_today": 0,
+        "rsvcp_counts": {},
+    }
+    if so_storage:
+        try:
+            so_info["paper_summary"] = so_storage.get_performance_summary(is_paper=True)
+            so_info["live_summary"] = so_storage.get_performance_summary(is_paper=False)
+            so_info["open_paper"] = so_storage.get_positions(is_paper=True, open_only=True)
+            so_info["open_live"] = so_storage.get_positions(is_paper=False, open_only=True)
+            so_info["recent_paper_trades"] = so_storage.get_trades(is_paper=True, limit=10)
+            so_info["recent_live_trades"] = so_storage.get_trades(is_paper=False, limit=10)
+            import sqlite3
+            from smartapi_trader.utils.tz import ist_date_str
+            today_k = ist_date_str()
+            with sqlite3.connect(so_storage.db_path, check_same_thread=False) as conn:
+                r = conn.execute("SELECT COUNT(*) FROM option_bars_1m").fetchone()
+                so_info["option_bars_1m_count"] = int(r[0] or 0) if r else 0
+                r2 = conn.execute("SELECT COUNT(*) FROM intraday_scans WHERE created_at LIKE ?", (f"{today_k}%",)).fetchone()
+                so_info["scans_today"] = int(r2[0] or 0) if r2 else 0
+                tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='rs_vcp_oi_decisions'").fetchone()
+                if tbl:
+                    for row in conn.execute("SELECT mode, decision, COUNT(*) FROM rs_vcp_oi_decisions GROUP BY mode, decision"):
+                        so_info["rsvcp_counts"][f"{row[0]}_{row[1]}"] = int(row[2] or 0)
+        except Exception as e:
+            logger.debug(f"[OVERVIEW] Stock options summary err: {e}")
+
+    # Swing Trading telemetry
+    sw_info: Dict[str, Any] = {"initialized": bool(sw_storage and sw_exec)}
+    if sw_storage and sw_exec:
+        live_ok, live_rsn = sw_exec.is_live_allowed()
+        scans = sw_storage.get_scan_runs(limit=1)
+        sw_cfg = sw_storage.get_settings()
+        sw_info.update({
+            "mode": "LIVE" if live_ok else "PAPER",
+            "live_allowed": live_ok,
+            "live_block_reason": "" if live_ok else live_rsn,
+            "schedule_eod_ist": sw_cfg.get("scan_time_eod", "16:15"),
+            "open_positions": len(sw_storage.get_open_positions()),
+            "signals_count": len(sw_storage.get_signals(limit=20)),
+            "last_scan": scans[0] if scans else None,
+        })
+
+    return {
+        "status": "success",
+        "timestamp": datetime.now().isoformat(),
+        "index_options": idx_info,
+        "stock_options": so_info,
+        "swing_trading": sw_info,
+    }
+
 
 @app.post("/api/telegram/send_eod")
 async def send_telegram_eod():
